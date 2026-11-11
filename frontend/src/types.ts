@@ -1,0 +1,73 @@
+export interface SrtEntry {
+  id: number
+  start: string
+  end: string
+  start_ms: number
+  end_ms: number
+  text: string
+  voice_profile: 'Male' | 'Female' | string
+  loading?: boolean
+}
+
+export interface ChunkMeta {
+  chunk_index: number
+  subtitle_num: number
+  filename: string
+  filepath: string
+  start_time: number
+  end_time: number
+  duration: number
+  srt_filename: string
+  dubbed_audio_filename: string
+  has_srt: boolean
+  has_dubbed_audio: boolean
+  entries_count: number
+  entries?: SrtEntry[]
+  dubbed_audio_path?: string
+  isRegeneratingSub?: boolean
+  isGeneratingAudio?: boolean
+}
+
+export interface Project {
+  id: string
+  name: string
+  original_video_path: string
+  video_duration: number
+  total_chunks: number
+  created_at: string
+  updated_at: string
+  chunks: ChunkMeta[]
+}
+
+export interface ProjectSummary {
+  id: string
+  name: string
+  project_path: string
+  original_video_path: string
+  video_duration: number
+  total_chunks: number
+  created_at: string
+  updated_at: string
+}
+
+export interface AppSettings {
+  base_dir: string
+  gemini_api_key: string
+  gemini_model: string
+  target_language: string
+  male_voice: string
+  female_voice: string
+  chunk_target_seconds: number
+}
+
+declare global {
+  interface Window {
+    electronAPI?: {
+      openVideoDialog: () => Promise<string | null>
+      selectDirectoryDialog: () => Promise<string | null>
+      openFolder: (path: string) => Promise<void>
+      getSidecarPort: () => Promise<number>
+      isElectron: boolean
+    }
+  }
+}

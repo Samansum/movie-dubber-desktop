@@ -1,0 +1,313 @@
+import os
+import re
+import json
+import shutil
+from pathlib import Path
+from datetime import datetime
+from typing import List, Dict, Any, Optional
+
+from backend.config import get_settings
+from backend.pipeline.audio_extractor import (
+    extract_audio,
+    chunk_audio_at_silence,
+    get_media_duration
+)
+from backend.pipeline.gemini_transcriber import (
+    parse_srt,
+    format_srt,
+    transcribe_and_translate_chunk
+)
+from backend.pipeline.audio_aligner import build_chunk_dubbed_audio
+from backend.pipeline.tts_engine import generate_tts_audio
+
+def sanitize_folder_name(name: str) -> str:
+    """Removes invalid characters for Windows filesystem directory names."""
+    sanitized = re.sub(r'[\\/*?:"<>|]', "", name).strip()
+    return sanitized or "untitled_project"
+
+class ProjectManager:
+    def __init__(self, base_dir: Optional[str] = None):
+        self.settings = get_settings()
+        self.base_dir = Path(base_dir or self.settings.base_dir)
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+
+    def list_projects(self) -> List[Dict[str, Any]]:
+        """Lists all existing projects in base_dir."""
+        projects = []
+        if not self.base_dir.exists():
+            return []
+
+        for item in self.base_dir.iterdir():
+            if item.is_dir():
+                project_json_path = item / "project.json"
+                if project_json_path.exists():
+                    try:
+                        with open(project_json_path, "r", encoding="utf-8") as f:
+                            data = json.load(f)
+                            projects.append({
+                                "id": item.name,
+                                "name": data.get("name", item.name),
+                                "project_path": str(item),
+                                "original_video_path": data.get("original_video_path", ""),
+                                "video_duration": data.get("video_duration", 0.0),
+                                "total_chunks": data.get("total_chunks", 0),
+                                "created_at": data.get("created_at", ""),
+                                "updated_at": data.get("updated_at", "")
+                            })
+                    except Exception as e:
+                        print(f"Error reading project {item}: {e}")
+
+        # Sort recently modified first
+        projects.sort(key=lambda x: x.get("updated_at", ""), reverse=True)
+        return projects
+
+    def create_project(self, video_path: str) -> Dict[str, Any]:
+        """
+        Creates a new project from a video file:
+        - Creates folder in base_dir named after video
+        - Extracts audio
+        - Chunks audio into ~7 minute segments at silence boundaries
+        - Saves project.json
+        """
+        if not os.path.exists(video_path):
+            raise FileNotFoundError(f"Video file not found: {video_path}")
+
+        video_file_name = Path(video_path).stem
+        sanitized_name = sanitize_folder_name(video_file_name)
+        
+        project_dir = self.base_dir / sanitized_name
+        # If folder exists already, use existing or add index
+        if project_dir.exists() and (project_dir / "project.json").exists():
+            # Project already exists, return existing
+            return self.get_project(sanitized_name)
+            
+        project_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Subdirectories
+        chunks_dir = project_dir / "chunks"
+        srts_dir = project_dir / "srts"
+        tts_dir = project_dir / "tts"
+        dubbed_chunks_dir = project_dir / "dubbed_chunks"
+        temp_dir = project_dir / "temp"
+
+        chunks_dir.mkdir(exist_ok=True)
+        srts_dir.mkdir(exist_ok=True)
+        tts_dir.mkdir(exist_ok=True)
+        dubbed_chunks_dir.mkdir(exist_ok=True)
+        temp_dir.mkdir(exist_ok=True)
+
+        # 1. Get video duration
+        video_duration = get_media_duration(video_path)
+
+        # 2. Extract full audio
+        extracted_audio_path = str(project_dir / "extracted_audio.wav")
+        print(f"Extracting audio from {video_path}...")
+        extract_audio(video_path, extracted_audio_path)
+
+        # 3. Chunk audio at silence (~7 minutes)
+        print(f"Chunking audio at silence boundaries...")
+        chunks_meta = chunk_audio_at_silence(
+            wav_path=extracted_audio_path,
+            chunks_dir=str(chunks_dir),
+            target_chunk_sec=float(self.settings.chunk_target_seconds),
+            silence_thresh_db=float(self.settings.silence_threshold_db),
+            min_silence_sec=float(self.settings.min_silence_duration)
+        )
+
+        now_str = datetime.now().isoformat()
+        project_data = {
+            "id": sanitized_name,
+            "name": video_file_name,
+            "original_video_path": video_path,
+            "video_duration": video_duration,
+            "created_at": now_str,
+            "updated_at": now_str,
+            "total_chunks": len(chunks_meta),
+            "chunks": chunks_meta
+        }
+
+        # Save project.json
+        with open(project_dir / "project.json", "w", encoding="utf-8") as f:
+            json.dump(project_data, f, indent=2)
+
+        return self.get_project(sanitized_name)
+
+    def get_project(self, project_id: str) -> Dict[str, Any]:
+        """Loads a project and all its subtitle entries and chunk statuses."""
+        project_dir = self.base_dir / project_id
+        project_json_path = project_dir / "project.json"
+        
+        if not project_json_path.exists():
+            raise FileNotFoundError(f"Project {project_id} not found.")
+
+        with open(project_json_path, "r", encoding="utf-8") as f:
+            project_data = json.load(f)
+
+        srts_dir = project_dir / "srts"
+        dubbed_dir = project_dir / "dubbed_chunks"
+
+        # Load subtitles for each chunk
+        for chunk in project_data.get("chunks", []):
+            srt_filename = chunk.get("srt_filename", f"subtitle_{chunk['subtitle_num']}.srt")
+            srt_file_path = srts_dir / srt_filename
+            
+            chunk["has_srt"] = srt_file_path.exists()
+            chunk["entries"] = []
+            
+            if srt_file_path.exists():
+                try:
+                    with open(srt_file_path, "r", encoding="utf-8") as sf:
+                        content = sf.read()
+                        entries = parse_srt(content, default_voice="Male")
+                        chunk["entries"] = entries
+                        chunk["entries_count"] = len(entries)
+                except Exception as e:
+                    print(f"Error loading SRT file {srt_file_path}: {e}")
+
+            # Check dubbed audio file
+            dubbed_file_path = dubbed_dir / chunk.get("dubbed_audio_filename", f"dubbed_chunk_{chunk['chunk_index']}.wav")
+            chunk["has_dubbed_audio"] = dubbed_file_path.exists() and dubbed_file_path.stat().st_size > 0
+            chunk["dubbed_audio_path"] = str(dubbed_file_path) if chunk["has_dubbed_audio"] else ""
+
+        return project_data
+
+    def delete_project(self, project_id: str) -> bool:
+        """Deletes project directory and frees up all space."""
+        project_dir = self.base_dir / project_id
+        if project_dir.exists() and project_dir.is_dir():
+            shutil.rmtree(project_dir)
+            return True
+        return False
+
+    def save_chunk_entries(
+        self,
+        project_id: str,
+        chunk_index: int,
+        entries: List[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """Saves updated SRT entries for a chunk."""
+        project_dir = self.base_dir / project_id
+        srts_dir = project_dir / "srts"
+        srts_dir.mkdir(exist_ok=True)
+        
+        subtitle_num = chunk_index + 1
+        srt_file_path = srts_dir / f"subtitle_{subtitle_num}.srt"
+
+        srt_content = format_srt(entries)
+        with open(srt_file_path, "w", encoding="utf-8") as f:
+            f.write(srt_content)
+
+        # Update project.json updated_at
+        project_json_path = project_dir / "project.json"
+        if project_json_path.exists():
+            with open(project_json_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            data["updated_at"] = datetime.now().isoformat()
+            for ch in data.get("chunks", []):
+                if ch.get("chunk_index") == chunk_index:
+                    ch["entries_count"] = len(entries)
+                    ch["has_srt"] = True
+            with open(project_json_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+
+        return {"success": True, "entries_count": len(entries)}
+
+    def regenerate_chunk_subtitle(
+        self,
+        project_id: str,
+        chunk_index: int
+    ) -> List[Dict[str, Any]]:
+        """
+        Transcribes and translates chunk audio again with Gemini
+        and saves updated subtitle (srt) file.
+        """
+        settings = get_settings()
+        project_dir = self.base_dir / project_id
+        chunks_dir = project_dir / "chunks"
+        chunk_path = chunks_dir / f"chunk_{chunk_index}.wav"
+        
+        if not chunk_path.exists():
+            raise FileNotFoundError(f"Chunk audio not found: {chunk_path}")
+
+        entries = transcribe_and_translate_chunk(
+            audio_path=str(chunk_path),
+            api_key=settings.gemini_api_key,
+            target_language=settings.target_language,
+            model_name=settings.gemini_model,
+            default_voice="Male"
+        )
+
+        self.save_chunk_entries(project_id, chunk_index, entries)
+        return entries
+
+    def generate_chunk_audio(
+        self,
+        project_id: str,
+        chunk_index: int
+    ) -> str:
+        """
+        Generates individual SRT entries audio if not exist,
+        then combines them into chunk dubbed audio using the speedup/overlay algorithm.
+        """
+        settings = get_settings()
+        project = self.get_project(project_id)
+        
+        # Find target chunk
+        target_chunk = None
+        for ch in project.get("chunks", []):
+            if ch.get("chunk_index") == chunk_index:
+                target_chunk = ch
+                break
+
+        if not target_chunk:
+            raise ValueError(f"Chunk {chunk_index} not found in project {project_id}")
+
+        entries = target_chunk.get("entries", [])
+        if not entries:
+            raise ValueError(f"No subtitle entries found for chunk {chunk_index}. Please transcribe first.")
+
+        project_dir = self.base_dir / project_id
+        tts_dir = project_dir / "tts"
+        dubbed_dir = project_dir / "dubbed_chunks"
+        temp_dir = project_dir / "temp"
+
+        output_dubbed_path = str(dubbed_dir / f"dubbed_chunk_{chunk_index}.wav")
+        duration = float(target_chunk.get("duration", 420.0))
+
+        build_chunk_dubbed_audio(
+            chunk_index=chunk_index,
+            chunk_duration_sec=duration,
+            srt_entries=entries,
+            tts_dir=str(tts_dir),
+            output_dubbed_path=output_dubbed_path,
+            temp_dir=str(temp_dir),
+            male_voice=settings.male_voice,
+            female_voice=settings.female_voice
+        )
+
+        return output_dubbed_path
+
+    def regenerate_entry_audio(
+        self,
+        project_id: str,
+        chunk_index: int,
+        entry_id: int,
+        text: str,
+        voice_profile: str
+    ) -> str:
+        """Regenerates a single SRT entry audio file with edge-tts."""
+        settings = get_settings()
+        project_dir = self.base_dir / project_id
+        tts_dir = project_dir / "tts"
+        tts_dir.mkdir(exist_ok=True)
+        
+        entry_tts_path = str(tts_dir / f"chunk_{chunk_index}_entry_{entry_id}.mp3")
+        
+        generate_tts_audio(
+            text=text,
+            output_path=entry_tts_path,
+            voice_profile=voice_profile,
+            custom_male=settings.male_voice,
+            custom_female=settings.female_voice
+        )
+        return entry_tts_path

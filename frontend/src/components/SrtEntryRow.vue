@@ -1,0 +1,277 @@
+<template>
+  <tr class="srt-row" :class="{ 'is-active': isActive }">
+    <!-- Number Column -->
+    <td class="col-num">
+      <span class="num-badge" @click="$emit('seek-video', entry.start)">
+        {{ index + 1 }}
+      </span>
+    </td>
+
+    <!-- Start Time -->
+    <td class="col-time">
+      <input
+        v-model="localStart"
+        class="time-input"
+        @change="onTimeChange"
+        placeholder="00:00:00,000"
+      />
+    </td>
+
+    <!-- End Time -->
+    <td class="col-time">
+      <input
+        v-model="localEnd"
+        class="time-input"
+        @change="onTimeChange"
+        placeholder="00:00:00,000"
+      />
+    </td>
+
+    <!-- Voice Profile ("Male" / "Female") -->
+    <td class="col-voice">
+      <select v-model="localVoice" class="voice-select" @change="onVoiceChange">
+        <option value="Male">Male</option>
+        <option value="Female">Female</option>
+      </select>
+    </td>
+
+    <!-- Subtitle Text -->
+    <td class="col-text">
+      <textarea
+        v-model="localText"
+        class="text-input"
+        rows="2"
+        @change="onTextChange"
+        placeholder="Enter translated subtitle text..."
+      ></textarea>
+    </td>
+
+    <!-- Action Buttons -->
+    <td class="col-actions">
+      <!-- Reload / Regenerate Audio Icon -->
+      <button
+        class="btn btn-icon reload-btn"
+        :class="{ spin: entry.loading }"
+        :disabled="entry.loading || !localText.trim()"
+        title="Regenerate Audio for this entry (edge-tts)"
+        @click="$emit('regenerate-audio', entry)"
+      >
+        <RefreshCw :size="15" />
+      </button>
+
+      <!-- Preview Audio Icon -->
+      <button
+        class="btn btn-icon play-btn"
+        title="Preview Entry Audio"
+        @click="previewAudio"
+      >
+        <Volume2 :size="15" />
+      </button>
+
+      <!-- Delete Entry -->
+      <button
+        class="btn btn-icon delete-btn"
+        title="Delete Entry"
+        @click="$emit('delete-entry', index)"
+      >
+        <Trash2 :size="14" />
+      </button>
+    </td>
+  </tr>
+</template>
+
+<script setup lang="ts">
+import { ref, watch } from 'vue'
+import { RefreshCw, Volume2, Trash2 } from 'lucide-vue-next'
+import type { SrtEntry } from '../types'
+import { api } from '../api/client'
+
+const props = defineProps<{
+  entry: SrtEntry
+  index: number
+  chunkIndex: number
+  projectId: string
+  isActive?: boolean
+}>()
+
+const emit = defineEmits([
+  'update-entry',
+  'regenerate-audio',
+  'delete-entry',
+  'seek-video'
+])
+
+const localStart = ref(props.entry.start)
+const localEnd = ref(props.entry.end)
+const localText = ref(props.entry.text)
+const localVoice = ref(props.entry.voice_profile || 'Male')
+
+watch(() => props.entry, (newVal) => {
+  localStart.value = newVal.start
+  localEnd.value = newVal.end
+  localText.value = newVal.text
+  localVoice.value = newVal.voice_profile || 'Male'
+}, { deep: true })
+
+function onTimeChange() {
+  emit('update-entry', {
+    ...props.entry,
+    start: localStart.value,
+    end: localEnd.value
+  })
+}
+
+function onVoiceChange() {
+  emit('update-entry', {
+    ...props.entry,
+    voice_profile: localVoice.value
+  })
+}
+
+function onTextChange() {
+  emit('update-entry', {
+    ...props.entry,
+    text: localText.value
+  })
+}
+
+function previewAudio() {
+  const ttsPath = `D:/movies-dubber/${props.projectId}/tts/chunk_${props.chunkIndex}_entry_${props.entry.id}.mp3`
+  const audioUrl = api.getMediaStreamUrl(ttsPath)
+  const audio = new Audio(audioUrl)
+  audio.play().catch((err) => {
+    console.warn('Could not play TTS audio directly (might need regeneration first):', err)
+    emit('regenerate-audio', props.entry)
+  })
+}
+</script>
+
+<style scoped lang="scss">
+.srt-row {
+  border-bottom: 1px solid var(--border-light);
+  transition: background 0.15s;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.02);
+  }
+
+  &.is-active {
+    background: rgba(99, 102, 241, 0.08);
+  }
+
+  td {
+    padding: 8px 10px;
+    vertical-align: middle;
+  }
+}
+
+.col-num {
+  width: 44px;
+  text-align: center;
+
+  .num-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 4px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    font-size: 11px;
+    font-family: var(--font-mono);
+    color: var(--text-muted);
+    cursor: pointer;
+
+    &:hover {
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+  }
+}
+
+.col-time {
+  width: 115px;
+
+  .time-input {
+    width: 100%;
+    background: rgba(15, 23, 42, 0.8);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 5px 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-main);
+    text-align: center;
+    outline: none;
+
+    &:focus {
+      border-color: var(--primary);
+    }
+  }
+}
+
+.col-voice {
+  width: 95px;
+
+  .voice-select {
+    width: 100%;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 5px 6px;
+    font-size: 12px;
+    color: var(--text-main);
+    outline: none;
+    cursor: pointer;
+
+    &:focus {
+      border-color: var(--primary);
+    }
+
+    option {
+      background: var(--bg-surface);
+      color: var(--text-main);
+    }
+  }
+}
+
+.col-text {
+  .text-input {
+    width: 100%;
+    background: rgba(15, 23, 42, 0.5);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 6px 8px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--text-main);
+    outline: none;
+    resize: vertical;
+    min-height: 48px;
+
+    &:focus {
+      border-color: var(--primary);
+      background: rgba(15, 23, 42, 0.8);
+    }
+  }
+}
+
+.col-actions {
+  width: 105px;
+  white-space: nowrap;
+  text-align: right;
+
+  .reload-btn:hover {
+    color: var(--accent);
+  }
+
+  .play-btn:hover {
+    color: var(--success);
+  }
+
+  .delete-btn:hover {
+    color: var(--danger);
+  }
+}
+</style>

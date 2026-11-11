@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-electron/
+backend/.venv/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
+.video_dubber_config.json

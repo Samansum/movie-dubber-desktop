@@ -1,0 +1,418 @@
+<template>
+  <div class="subtitle-group" :class="{ 'is-expanded': isExpanded }">
+    <!-- Group Header -->
+    <div class="group-header" @click="isExpanded = !isExpanded">
+      <div class="header-left">
+        <ChevronRight :size="18" class="chevron" :class="{ rotated: isExpanded }" />
+        <div class="title-block">
+          <span class="group-title">Subtitle {{ chunk.subtitle_num }}</span>
+          <span class="time-range">{{ formatTime(chunk.start_time) }} - {{ formatTime(chunk.end_time) }}</span>
+          <span class="entries-badge">{{ entries.length }} entries</span>
+          <span v-if="chunk.has_dubbed_audio" class="dubbed-badge">Dubbed Ready</span>
+        </div>
+      </div>
+
+      <!-- Action buttons in Header -->
+      <div class="header-actions" @click.stop>
+        <!-- Play Button: plays video at start time of this chunk in video -->
+        <button
+          class="btn btn-secondary group-action-btn play-chunk-btn"
+          title="Play video from the start time of this chunk"
+          @click="playChunk"
+        >
+          <Play :size="14" />
+          <span>Play</span>
+        </button>
+
+        <!-- Generate Chunk Audio Button -->
+        <button
+          class="btn btn-secondary group-action-btn gen-audio-btn"
+          :class="{ spin: chunk.isGeneratingAudio }"
+          :disabled="chunk.isGeneratingAudio || entries.length === 0"
+          title="Generate SRT entries audio (edge-tts) and combine into dubbed chunk audio"
+          @click="onGenerateAudio"
+        >
+          <Wand2 v-if="!chunk.isGeneratingAudio" :size="14" />
+          <Loader2 v-else :size="14" class="spin" />
+          <span>{{ chunk.isGeneratingAudio ? 'Generating...' : 'Generate Chunk Audio' }}</span>
+        </button>
+
+        <!-- Regenerate Subtitle Button -->
+        <button
+          class="btn btn-secondary group-action-btn regen-sub-btn"
+          :class="{ spin: chunk.isRegeneratingSub }"
+          :disabled="chunk.isRegeneratingSub"
+          title="Re-transcribe and translate this audio chunk with Gemini"
+          @click="onRegenerateSub"
+        >
+          <Sparkles v-if="!chunk.isRegeneratingSub" :size="14" />
+          <Loader2 v-else :size="14" class="spin" />
+          <span>{{ chunk.isRegeneratingSub ? 'Transcribing...' : 'Regenerate Subtitle' }}</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Group Content (SRT Entries Table) -->
+    <div v-show="isExpanded" class="group-content">
+      <div v-if="entries.length === 0" class="empty-entries">
+        <p>No subtitles found for this chunk.</p>
+        <button class="btn btn-primary" :disabled="chunk.isRegeneratingSub" @click="onRegenerateSub">
+          <Sparkles :size="14" />
+          Transcribe with Gemini
+        </button>
+      </div>
+
+      <div v-else class="table-wrapper">
+        <table class="srt-table">
+          <thead>
+            <tr>
+              <th class="col-num">#</th>
+              <th class="col-time">Start</th>
+              <th class="col-time">End</th>
+              <th class="col-voice">Voice</th>
+              <th class="col-text">Subtitle Text</th>
+              <th class="col-actions">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <SrtEntryRow
+              v-for="(entry, idx) in entries"
+              :key="entry.id || idx"
+              :entry="entry"
+              :index="idx"
+              :chunk-index="chunk.chunk_index"
+              :project-id="projectId"
+              :is-active="isEntryActive(entry)"
+              @update-entry="onUpdateEntry(idx, $event)"
+              @regenerate-audio="onRegenerateEntryAudio"
+              @delete-entry="onDeleteEntry"
+              @seek-video="onSeekVideo"
+            />
+          </tbody>
+        </table>
+
+        <!-- Table Footer / Add Row -->
+        <div class="table-footer">
+          <button class="btn btn-outline btn-sm" @click="addNewEntry">
+            <Plus :size="14" />
+            Add Entry
+          </button>
+          <span v-if="hasUnsavedChanges" class="unsaved-indicator">Auto-saving...</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, watch } from 'vue'
+import {
+  ChevronRight,
+  Play,
+  Wand2,
+  Sparkles,
+  Loader2,
+  Plus
+} from 'lucide-vue-next'
+import type { ChunkMeta, SrtEntry } from '../types'
+import SrtEntryRow from './SrtEntryRow.vue'
+import { useProject } from '../composables/useProject'
+import { useVideoPlayer } from '../composables/useVideoPlayer'
+
+const props = defineProps<{
+  chunk: ChunkMeta
+  projectId: string
+  initiallyExpanded?: boolean
+}>()
+
+const emit = defineEmits(['play-chunk-at-time'])
+
+const {
+  saveChunkEntries,
+  regenerateSubtitle,
+  generateChunkAudio,
+  regenerateEntryAudio
+} = useProject()
+const { currentTime, formatTime, seekTo, togglePlay, videoRef } = useVideoPlayer()
+
+const isExpanded = ref(props.initiallyExpanded !== false)
+const entries = ref<SrtEntry[]>([...(props.chunk.entries || [])])
+const hasUnsavedChanges = ref(false)
+
+watch(() => props.chunk.entries, (newEntries) => {
+  if (newEntries) {
+    entries.value = [...newEntries]
+  }
+}, { deep: true })
+
+function isEntryActive(entry: SrtEntry): boolean {
+  // Current time in video vs chunk start time + entry start ms
+  const chunkVideoStart = props.chunk.start_time
+  const entryStartSec = chunkVideoStart + (entry.start_ms / 1000)
+  const entryEndSec = chunkVideoStart + (entry.end_ms / 1000)
+  return currentTime.value >= entryStartSec && currentTime.value <= entryEndSec
+}
+
+function playChunk() {
+  // Plays video at start time of this chunk in video
+  seekTo(props.chunk.start_time)
+  if (videoRef.value && videoRef.value.paused) {
+    togglePlay()
+  }
+}
+
+async function onRegenerateSub() {
+  await regenerateSubtitle(props.chunk.chunk_index)
+  entries.value = [...(props.chunk.entries || [])]
+}
+
+async function onGenerateAudio() {
+  await generateChunkAudio(props.chunk.chunk_index)
+}
+
+async function onRegenerateEntryAudio(entry: SrtEntry) {
+  await regenerateEntryAudio(props.chunk.chunk_index, entry)
+}
+
+function onUpdateEntry(idx: number, updated: SrtEntry) {
+  entries.value[idx] = updated
+  triggerAutoSave()
+}
+
+function onDeleteEntry(idx: number) {
+  entries.value.splice(idx, 1)
+  triggerAutoSave()
+}
+
+function addNewEntry() {
+  const lastEntry = entries.value[entries.value.length - 1]
+  const lastEndMs = lastEntry ? lastEntry.end_ms : 0
+  const newStartMs = lastEndMs + 500
+  const newEndMs = newStartMs + 3000
+
+  const newEntry: SrtEntry = {
+    id: entries.value.length + 1,
+    start: msToSrt(newStartMs),
+    end: msToSrt(newEndMs),
+    start_ms: newStartMs,
+    end_ms: newEndMs,
+    text: '',
+    voice_profile: 'Male'
+  }
+  entries.value.push(newEntry)
+  triggerAutoSave()
+}
+
+function onSeekVideo(startStr: string) {
+  const [h, m, rest] = startStr.split(':')
+  const [s, ms] = (rest || '').split(',')
+  const sec = parseInt(h || '0') * 3600 + parseInt(m || '0') * 60 + parseInt(s || '0') + parseInt(ms || '0') / 1000
+  seekTo(props.chunk.start_time + sec)
+}
+
+function msToSrt(ms: number): string {
+  const h = Math.floor(ms / 3600000)
+  ms %= 3600000
+  const m = Math.floor(ms / 60000)
+  ms %= 60000
+  const s = Math.floor(ms / 1000)
+  const rem = ms % 1000
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(rem).padStart(3, '0')}`
+}
+
+let saveTimeout: any = null
+function triggerAutoSave() {
+  hasUnsavedChanges.value = true
+  if (saveTimeout) clearTimeout(saveTimeout)
+  saveTimeout = setTimeout(async () => {
+    try {
+      await saveChunkEntries(props.chunk.chunk_index, entries.value)
+    } finally {
+      hasUnsavedChanges.value = false
+    }
+  }, 1000)
+}
+</script>
+
+<style scoped lang="scss">
+.subtitle-group {
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  border-radius: var(--radius-md);
+  margin-bottom: 12px;
+  overflow: hidden;
+  transition: border-color 0.15s;
+
+  &.is-expanded {
+    border-color: #475569;
+  }
+}
+
+.group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: rgba(30, 41, 59, 0.4);
+  cursor: pointer;
+  user-select: none;
+  gap: 12px;
+
+  &:hover {
+    background: rgba(30, 41, 59, 0.7);
+  }
+}
+
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+
+  .chevron {
+    color: var(--text-dim);
+    transition: transform 0.2s ease;
+
+    &.rotated {
+      transform: rotate(90deg);
+    }
+  }
+
+  .title-block {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+
+    .group-title {
+      font-weight: 600;
+      font-size: 14px;
+      color: var(--text-main);
+    }
+
+    .time-range {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      background: rgba(15, 23, 42, 0.6);
+      padding: 2px 8px;
+      border-radius: 4px;
+      border: 1px solid var(--border-color);
+    }
+
+    .entries-badge {
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    .dubbed-badge {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 10px;
+      background: rgba(16, 185, 129, 0.15);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+  }
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  .group-action-btn {
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+
+  .play-chunk-btn {
+    border-color: rgba(56, 189, 248, 0.3);
+    color: #7dd3fc;
+
+    &:hover:not(:disabled) {
+      background: rgba(56, 189, 248, 0.15);
+      border-color: var(--accent);
+    }
+  }
+
+  .gen-audio-btn {
+    border-color: rgba(99, 102, 241, 0.3);
+    color: #a5b4fc;
+
+    &:hover:not(:disabled) {
+      background: rgba(99, 102, 241, 0.15);
+      border-color: var(--primary);
+    }
+  }
+
+  .regen-sub-btn {
+    border-color: rgba(245, 158, 11, 0.3);
+    color: #fde68a;
+
+    &:hover:not(:disabled) {
+      background: rgba(245, 158, 11, 0.15);
+      border-color: var(--warning);
+    }
+  }
+}
+
+.group-content {
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-surface);
+}
+
+.empty-entries {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 30px 16px;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.table-wrapper {
+  overflow-x: auto;
+}
+
+.srt-table {
+  width: 100%;
+  border-collapse: collapse;
+
+  thead {
+    background: rgba(15, 23, 42, 0.9);
+    border-bottom: 1px solid var(--border-color);
+
+    th {
+      padding: 7px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      text-align: left;
+    }
+  }
+}
+
+.table-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: rgba(15, 23, 42, 0.4);
+  border-top: 1px solid var(--border-light);
+
+  .btn-sm {
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+
+  .unsaved-indicator {
+    font-size: 11px;
+    color: var(--accent);
+    font-style: italic;
+  }
+}
+</style>

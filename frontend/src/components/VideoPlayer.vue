@@ -1,0 +1,472 @@
+<template>
+  <div class="video-player-container">
+    <div class="video-wrapper">
+      <video
+        ref="videoRef"
+        class="main-video"
+        :src="videoStreamUrl"
+        @timeupdate="onTimeUpdate"
+        @loadedmetadata="onLoadedMetadata"
+        @play="isPlaying = true"
+        @pause="isPlaying = false"
+        @click="togglePlay"
+      ></video>
+
+      <!-- Overlay Play Button when paused -->
+      <div v-if="!isPlaying && videoStreamUrl" class="play-overlay" @click="togglePlay">
+        <div class="play-circle">
+          <Play :size="32" />
+        </div>
+      </div>
+
+      <!-- No Video Placeholder -->
+      <div v-if="!videoStreamUrl" class="empty-placeholder">
+        <VideoOff :size="48" class="empty-icon" />
+        <p>No video loaded</p>
+        <button class="btn btn-primary" @click="$emit('select-video')">
+          <Plus :size="16" />
+          Load Video
+        </button>
+      </div>
+
+      <!-- Dubbed Audio Sync Element -->
+      <audio
+        ref="dubbedAudioRef"
+        :src="dubbedAudioUrl"
+        preload="auto"
+      ></audio>
+    </div>
+
+    <!-- Controls Bar -->
+    <div class="controls-bar" v-if="videoStreamUrl">
+      <!-- Progress Scrubber -->
+      <div class="timeline-container" @click="onTimelineClick">
+        <div class="timeline-track">
+          <!-- Chunk Markers on Timeline -->
+          <div
+            v-for="chunk in currentProject?.chunks || []"
+            :key="chunk.chunk_index"
+            class="chunk-marker"
+            :style="{
+              left: `${(chunk.start_time / duration) * 100}%`,
+              width: `${(chunk.duration / duration) * 100}%`
+            }"
+            :class="{
+              active: currentTime >= chunk.start_time && currentTime < chunk.end_time,
+              dubbed: chunk.has_dubbed_audio
+            }"
+            :title="`Subtitle ${chunk.subtitle_num} (${formatTime(chunk.start_time)} - ${formatTime(chunk.end_time)})`"
+          ></div>
+          <!-- Current Played Bar -->
+          <div
+            class="timeline-progress"
+            :style="{ width: `${progressPercent}%` }"
+          ></div>
+        </div>
+      </div>
+
+      <!-- Control Buttons -->
+      <div class="controls-row">
+        <div class="left-controls">
+          <button class="btn btn-icon" @click="togglePlay" :title="isPlaying ? 'Pause (Space)' : 'Play (Space)'">
+            <Pause v-if="isPlaying" :size="20" />
+            <Play v-else :size="20" />
+          </button>
+
+          <button class="btn btn-icon" @click="seekRelative(-5)" title="Rewind 5s">
+            <RotateCcw :size="16" />
+          </button>
+          <button class="btn btn-icon" @click="seekRelative(5)" title="Forward 5s">
+            <RotateCw :size="16" />
+          </button>
+
+          <div class="time-display">
+            <span class="current">{{ formatTime(currentTime) }}</span>
+            <span class="divider">/</span>
+            <span class="total">{{ formatTime(duration) }}</span>
+          </div>
+        </div>
+
+        <!-- Audio Toggles (Original vs Dubbed) -->
+        <div class="right-controls">
+          <!-- Original Audio Toggle -->
+          <div class="audio-toggle" :class="{ muted: isMuteOriginal }" @click="toggleMuteOriginal">
+            <VolumeX v-if="isMuteOriginal" :size="16" />
+            <Volume2 v-else :size="16" />
+            <span>Original Audio</span>
+            <span class="state-pill">{{ isMuteOriginal ? 'Muted' : 'Active' }}</span>
+          </div>
+
+          <!-- Dubbed Audio Toggle -->
+          <div
+            class="audio-toggle dubbed"
+            :class="{
+              muted: isMuteDubbed || !hasCurrentChunkDubbed,
+              disabled: !hasCurrentChunkDubbed
+            }"
+            @click="toggleMuteDubbed"
+          >
+            <VolumeX v-if="isMuteDubbed || !hasCurrentChunkDubbed" :size="16" />
+            <Volume2 v-else :size="16" />
+            <span>Dubbed Audio</span>
+            <span class="state-pill">
+              {{ !hasCurrentChunkDubbed ? 'No Audio' : isMuteDubbed ? 'Muted' : 'Active' }}
+            </span>
+          </div>
+
+          <!-- Fullscreen -->
+          <button class="btn btn-icon" @click="toggleFullscreen" title="Fullscreen">
+            <Maximize :size="16" />
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, watch, onMounted, onUnmounted } from 'vue'
+import {
+  Play,
+  Pause,
+  RotateCcw,
+  RotateCw,
+  Volume2,
+  VolumeX,
+  Maximize,
+  VideoOff,
+  Plus
+} from 'lucide-vue-next'
+import { useProject } from '../composables/useProject'
+import { useVideoPlayer } from '../composables/useVideoPlayer'
+import { api } from '../api/client'
+
+defineEmits(['select-video'])
+
+const { currentProject } = useProject()
+const {
+  currentTime,
+  duration,
+  isPlaying,
+  isMuteOriginal,
+  isMuteDubbed,
+  videoRef,
+  dubbedAudioRef,
+  formatTime,
+  togglePlay,
+  seekTo,
+  toggleMuteOriginal,
+  toggleMuteDubbed
+} = useVideoPlayer()
+
+const videoStreamUrl = computed(() => {
+  if (!currentProject.value?.original_video_path) return ''
+  return api.getMediaStreamUrl(currentProject.value.original_video_path)
+})
+
+// Current chunk determination
+const currentChunk = computed(() => {
+  if (!currentProject.value?.chunks) return null
+  return currentProject.value.chunks.find(
+    c => currentTime.value >= c.start_time && currentTime.value < c.end_time
+  )
+})
+
+const hasCurrentChunkDubbed = computed(() => {
+  return !!currentChunk.value?.has_dubbed_audio
+})
+
+const dubbedAudioUrl = computed(() => {
+  if (!currentChunk.value?.dubbed_audio_path) return ''
+  return api.getMediaStreamUrl(currentChunk.value.dubbed_audio_path)
+})
+
+const progressPercent = computed(() => {
+  if (duration.value <= 0) return 0
+  return Math.min(100, Math.max(0, (currentTime.value / duration.value) * 100))
+})
+
+function onTimeUpdate() {
+  if (videoRef.value) {
+    currentTime.value = videoRef.value.currentTime
+    
+    // Sync dubbed audio playback position if active
+    if (dubbedAudioRef.value && currentChunk.value && !isMuteDubbed.value) {
+      const chunkOffset = currentTime.value - currentChunk.value.start_time
+      if (Math.abs(dubbedAudioRef.value.currentTime - chunkOffset) > 0.3) {
+        dubbedAudioRef.value.currentTime = Math.max(0, chunkOffset)
+      }
+    }
+  }
+}
+
+function onLoadedMetadata() {
+  if (videoRef.value) {
+    duration.value = videoRef.value.duration || currentProject.value?.video_duration || 0
+  }
+}
+
+function seekRelative(offset: number) {
+  if (!videoRef.value) return
+  seekTo(Math.max(0, Math.min(duration.value, currentTime.value + offset)))
+}
+
+function onTimelineClick(e: MouseEvent) {
+  const target = e.currentTarget as HTMLElement
+  const rect = target.getBoundingClientRect()
+  const clickX = e.clientX - rect.left
+  const ratio = Math.max(0, Math.min(1, clickX / rect.width))
+  seekTo(ratio * duration.value)
+}
+
+function toggleFullscreen() {
+  if (!videoRef.value) return
+  if (document.fullscreenElement) {
+    document.exitFullscreen()
+  } else {
+    videoRef.value.requestFullscreen()
+  }
+}
+
+// Watch dubbed audio mute state
+watch(isMuteDubbed, (muted) => {
+  if (dubbedAudioRef.value) {
+    dubbedAudioRef.value.muted = muted
+  }
+})
+
+// Spacebar play/pause listener
+function onKeyDown(e: KeyboardEvent) {
+  if (e.code === 'Space' && (e.target as HTMLElement).tagName !== 'INPUT' && (e.target as HTMLElement).tagName !== 'TEXTAREA') {
+    e.preventDefault()
+    togglePlay()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeyDown)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeyDown)
+})
+</script>
+
+<style scoped lang="scss">
+.video-player-container {
+  display: flex;
+  flex-direction: column;
+  background: #000;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+  overflow: hidden;
+  height: 100%;
+}
+
+.video-wrapper {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  min-height: 240px;
+  overflow: hidden;
+
+  .main-video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #000;
+  }
+}
+
+.play-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.3);
+  cursor: pointer;
+  transition: background 0.2s;
+
+  &:hover {
+    background: rgba(0, 0, 0, 0.4);
+    .play-circle {
+      transform: scale(1.1);
+      background: var(--primary);
+    }
+  }
+
+  .play-circle {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    background: rgba(99, 102, 241, 0.85);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+    transition: all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+}
+
+.empty-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: var(--text-dim);
+
+  .empty-icon {
+    opacity: 0.4;
+  }
+}
+
+.controls-bar {
+  background: rgba(15, 23, 42, 0.95);
+  border-top: 1px solid var(--border-color);
+  padding: 8px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.timeline-container {
+  width: 100%;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+
+  .timeline-track {
+    position: relative;
+    width: 100%;
+    height: 5px;
+    background: #334155;
+    border-radius: 3px;
+    overflow: hidden;
+    transition: height 0.15s;
+
+    &:hover {
+      height: 8px;
+    }
+  }
+
+  .timeline-progress {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 100%;
+    background: linear-gradient(90deg, var(--primary) 0%, var(--accent) 100%);
+    border-radius: 3px;
+    z-index: 2;
+  }
+
+  .chunk-marker {
+    position: absolute;
+    top: 0;
+    height: 100%;
+    border-right: 1px solid rgba(255, 255, 255, 0.2);
+    background: rgba(255, 255, 255, 0.05);
+    z-index: 1;
+
+    &.dubbed {
+      background: rgba(16, 185, 129, 0.15);
+      border-right-color: rgba(16, 185, 129, 0.4);
+    }
+
+    &.active {
+      box-shadow: inset 0 -2px 0 var(--accent);
+    }
+  }
+}
+
+.controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.left-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  .time-display {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    margin-left: 6px;
+    color: var(--text-dim);
+
+    .current {
+      color: var(--text-main);
+      font-weight: 500;
+    }
+
+    .divider {
+      margin: 0 4px;
+    }
+  }
+}
+
+.right-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+
+  .audio-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    background: rgba(30, 41, 59, 0.8);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.15s;
+
+    .state-pill {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(16, 185, 129, 0.2);
+      color: #6ee7b7;
+    }
+
+    &.muted {
+      opacity: 0.6;
+      border-color: rgba(239, 68, 68, 0.3);
+      .state-pill {
+        background: rgba(239, 68, 68, 0.2);
+        color: #fca5a5;
+      }
+    }
+
+    &.dubbed {
+      border-color: rgba(99, 102, 241, 0.4);
+      .state-pill {
+        background: rgba(99, 102, 241, 0.2);
+        color: #c7d2fe;
+      }
+      &.muted {
+        border-color: var(--border-color);
+      }
+    }
+
+    &.disabled {
+      cursor: not-allowed;
+      opacity: 0.4;
+    }
+
+    &:hover:not(.disabled) {
+      border-color: var(--accent);
+    }
+  }
+}
+</style>

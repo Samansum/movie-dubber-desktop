@@ -1,0 +1,145 @@
+import type { Project, ProjectSummary, AppSettings, SrtEntry } from '../types'
+
+const BASE_URL = 'http://127.0.0.1:8765'
+
+export const api = {
+  async checkHealth(): Promise<boolean> {
+    try {
+      const res = await fetch(`${BASE_URL}/api/health`)
+      return res.ok
+    } catch {
+      return false
+    }
+  },
+
+  async getSettings(): Promise<AppSettings> {
+    const res = await fetch(`${BASE_URL}/api/settings`)
+    if (!res.ok) throw new Error('Failed to load settings')
+    return res.json()
+  },
+
+  async updateSettings(settings: AppSettings): Promise<void> {
+    const res = await fetch(`${BASE_URL}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings)
+    })
+    if (!res.ok) throw new Error('Failed to update settings')
+  },
+
+  async listProjects(): Promise<ProjectSummary[]> {
+    const res = await fetch(`${BASE_URL}/api/projects`)
+    if (!res.ok) throw new Error('Failed to load project list')
+    return res.json()
+  },
+
+  async createProject(videoPath: string): Promise<Project> {
+    const res = await fetch(`${BASE_URL}/api/projects/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ video_path: videoPath })
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      throw new Error(err.detail || 'Failed to create project')
+    }
+    return res.json()
+  },
+
+  async getProject(projectId: string): Promise<Project> {
+    const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}`)
+    if (!res.ok) throw new Error('Failed to load project details')
+    return res.json()
+  },
+
+  async deleteProject(projectId: string): Promise<void> {
+    const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE'
+    })
+    if (!res.ok) throw new Error('Failed to delete project')
+  },
+
+  async saveChunkEntries(projectId: string, chunkIndex: number, entries: SrtEntry[]): Promise<void> {
+    const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/save-entries`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chunk_index: chunkIndex, entries })
+    })
+    if (!res.ok) throw new Error('Failed to save subtitle entries')
+  },
+
+  async regenerateSubtitle(projectId: string, chunkIndex: number): Promise<SrtEntry[]> {
+    const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/regenerate-subtitle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chunk_index: chunkIndex })
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      throw new Error(err.detail || 'Failed to regenerate subtitle')
+    }
+    const data = await res.json()
+    return data.entries
+  },
+
+  async generateChunkAudio(projectId: string, chunkIndex: number): Promise<string> {
+    const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/generate-chunk-audio`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chunk_index: chunkIndex })
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      throw new Error(err.detail || 'Failed to generate chunk dubbed audio')
+    }
+    const data = await res.json()
+    return data.dubbed_audio_path
+  },
+
+  async regenerateEntryAudio(
+    projectId: string,
+    chunkIndex: number,
+    entryId: number,
+    text: string,
+    voiceProfile: string
+  ): Promise<string> {
+    const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/regenerate-entry-audio`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chunk_index: chunkIndex,
+        entry_id: entryId,
+        text,
+        voice_profile: voiceProfile
+      })
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      throw new Error(err.detail || 'Failed to generate entry audio')
+    }
+    const data = await res.json()
+    return data.audio_path
+  },
+
+  async exportProject(projectId: string, outputDir: string, outputFilename?: string): Promise<string> {
+    const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        output_dir: outputDir,
+        output_filename: outputFilename
+      })
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      throw new Error(err.detail || 'Failed to export dubbed video')
+    }
+    const data = await res.json()
+    return data.exported_file
+  },
+
+  getMediaStreamUrl(filePath: string): string {
+    if (!filePath) return ''
+    return `${BASE_URL}/api/media/stream?path=${encodeURIComponent(filePath)}`
+  }
+}

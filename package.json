@@ -1,0 +1,32 @@
+{
+  "name": "video-dubber",
+  "version": "1.0.0",
+  "description": "Desktop video dubber with Vue 3, Vite, TS, SCSS and Python sidecar",
+  "main": "dist/electron/main.js",
+  "scripts": {
+    "dev:vite": "vite",
+    "build:electron": "tsc -p electron/tsconfig.json",
+    "dev:electron": "cross-env NODE_ENV=development electron .",
+    "dev": "concurrently -k \"npm run dev:vite\" \"npm run build:electron && npm run dev:electron\"",
+    "build:vue": "vue-tsc --noEmit && vite build",
+    "build": "npm run build:vue && npm run build:electron",
+    "start": "electron ."
+  },
+  "dependencies": {
+    "@lucide/vue": "^1.16.0",
+    "lucide-vue-next": "^1.0.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.1",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "^34.2.0",
+    "electron-builder": "^25.1.8",
+    "sass": "^1.85.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vue-tsc": "^2.2.0"
+  }
+}
