@@ -1,7 +1,7 @@
 <template>
   <div class="subtitle-group" :class="{ 'is-expanded': isExpanded }">
     <!-- Group Header -->
-    <div class="group-header" @click="isExpanded = !isExpanded">
+    <div class="group-header" @click="toggleExpanded">
       <div class="header-left">
         <ChevronRight :size="18" class="chevron" :class="{ rotated: isExpanded }" />
         <div class="title-block">
@@ -122,9 +122,10 @@ const props = defineProps<{
   chunk: ChunkMeta
   projectId: string
   initiallyExpanded?: boolean
+  expanded?: boolean
 }>()
 
-const emit = defineEmits(['play-chunk-at-time'])
+const emit = defineEmits(['play-chunk-at-time', 'toggle-expand', 'update:expanded'])
 
 const {
   saveChunkEntries,
@@ -134,7 +135,30 @@ const {
 } = useProject()
 const { currentTime, formatTime, seekTo, togglePlay, videoRef } = useVideoPlayer()
 
-const isExpanded = ref(props.initiallyExpanded !== false)
+const localExpanded = ref(props.initiallyExpanded !== false)
+
+const isExpanded = computed(() => {
+  if (props.expanded !== undefined) {
+    return props.expanded
+  }
+  return localExpanded.value
+})
+
+watch(() => props.initiallyExpanded, (val) => {
+  if (val !== undefined) {
+    localExpanded.value = val
+  }
+})
+
+function toggleExpanded() {
+  if (props.expanded !== undefined) {
+    emit('toggle-expand')
+    emit('update:expanded', !props.expanded)
+  } else {
+    localExpanded.value = !localExpanded.value
+  }
+}
+
 const entries = ref<SrtEntry[]>([...(props.chunk.entries || [])])
 const hasUnsavedChanges = ref(false)
 

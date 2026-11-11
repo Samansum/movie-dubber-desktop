@@ -18,7 +18,11 @@
           />
         </div>
 
-        <button class="btn btn-outline btn-sm" @click="toggleAllExpanded">
+        <button
+          class="btn btn-outline btn-sm"
+          :disabled="chunks.length === 0"
+          @click="toggleAllExpanded"
+        >
           {{ allExpanded ? 'Collapse All' : 'Expand All' }}
         </button>
       </div>
@@ -38,7 +42,8 @@
           :key="chunk.chunk_index"
           :chunk="chunk"
           :project-id="projectId"
-          :initially-expanded="allExpanded"
+          :expanded="isChunkExpanded(chunk.chunk_index)"
+          @toggle-expand="toggleChunk(chunk.chunk_index)"
         />
       </template>
     </div>
@@ -46,7 +51,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { Search, Layers } from 'lucide-vue-next'
 import type { ChunkMeta } from '../types'
 import SubtitleGroup from './SubtitleGroup.vue'
@@ -57,10 +62,21 @@ const props = defineProps<{
 }>()
 
 const searchQuery = ref('')
-const allExpanded = ref(true)
+const expandedMap = ref<Record<number, boolean>>({})
 
-function toggleAllExpanded() {
-  allExpanded.value = !allExpanded.value
+watch(() => props.projectId, () => {
+  expandedMap.value = {}
+})
+
+function isChunkExpanded(chunkIndex: number): boolean {
+  if (expandedMap.value[chunkIndex] !== undefined) {
+    return expandedMap.value[chunkIndex]
+  }
+  return true
+}
+
+function toggleChunk(chunkIndex: number) {
+  expandedMap.value[chunkIndex] = !isChunkExpanded(chunkIndex)
 }
 
 const filteredChunks = computed(() => {
@@ -73,6 +89,20 @@ const filteredChunks = computed(() => {
     return chunk.entries?.some(e => e.text.toLowerCase().includes(query))
   })
 })
+
+const allExpanded = computed(() => {
+  const targetList = filteredChunks.value.length > 0 ? filteredChunks.value : props.chunks
+  if (!targetList || targetList.length === 0) return true
+  return targetList.some(chunk => isChunkExpanded(chunk.chunk_index))
+})
+
+function toggleAllExpanded() {
+  const targetState = !allExpanded.value
+  const targetList = filteredChunks.value.length > 0 ? filteredChunks.value : props.chunks
+  for (const chunk of targetList) {
+    expandedMap.value[chunk.chunk_index] = targetState
+  }
+}
 </script>
 
 <style scoped lang="scss">
