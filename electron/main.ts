@@ -27,7 +27,9 @@ function startPythonSidecar(): Promise<boolean> {
     const env = {
       ...process.env,
       PORT: String(SIDECAR_PORT),
-      PYTHONPATH: projectRoot
+      PYTHONPATH: projectRoot,
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONUTF8: '1'
     }
 
     try {

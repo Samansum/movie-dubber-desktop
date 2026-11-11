@@ -27,7 +27,6 @@
         <!-- Generate Chunk Audio Button -->
         <button
           class="btn btn-secondary group-action-btn gen-audio-btn"
-          :class="{ spin: chunk.isGeneratingAudio }"
           :disabled="chunk.isGeneratingAudio || entries.length === 0"
           title="Generate SRT entries audio (edge-tts) and combine into dubbed chunk audio"
           @click="onGenerateAudio"
@@ -40,7 +39,6 @@
         <!-- Regenerate Subtitle Button -->
         <button
           class="btn btn-secondary group-action-btn regen-sub-btn"
-          :class="{ spin: chunk.isRegeneratingSub }"
           :disabled="chunk.isRegeneratingSub"
           title="Re-transcribe and translate this audio chunk with Gemini"
           @click="onRegenerateSub"
@@ -57,8 +55,9 @@
       <div v-if="entries.length === 0" class="empty-entries">
         <p>No subtitles found for this chunk.</p>
         <button class="btn btn-primary" :disabled="chunk.isRegeneratingSub" @click="onRegenerateSub">
-          <Sparkles :size="14" />
-          Transcribe with Gemini
+          <Sparkles v-if="!chunk.isRegeneratingSub" :size="14" />
+          <Loader2 v-else :size="14" class="spin" />
+          <span>{{ chunk.isRegeneratingSub ? 'Transcribing...' : 'Transcribe with Gemini' }}</span>
         </button>
       </div>
 
@@ -416,3 +415,4 @@ function triggerAutoSave() {
   }
 }
 </style>
+

@@ -11,20 +11,20 @@ class AppSettings(BaseModel):
     base_dir: str = str(DEFAULT_BASE_DIR)
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
-    target_language: str = "English"
-    male_voice: str = "en-US-GuyNeural"
-    female_voice: str = "en-US-JennyNeural"
+    target_language: str = "kh"
+    male_voice: str = "km-KH-PisethNeural"
+    female_voice: str = "km-KH-SreyMomNeural"
     chunk_target_seconds: int = 420  # ~7 minutes
     silence_threshold_db: float = -30.0
     min_silence_duration: float = 0.5
 
 def get_settings() -> AppSettings:
     settings = AppSettings()
-    
+
     # Priority: Env var > Config file > Default
     if os.environ.get("GEMINI_API_KEY"):
         settings.gemini_api_key = os.environ["GEMINI_API_KEY"]
-        
+
     if CONFIG_FILE_PATH.exists():
         try:
             with open(CONFIG_FILE_PATH, "r", encoding="utf-8") as f:
@@ -32,7 +32,7 @@ def get_settings() -> AppSettings:
                 settings = AppSettings(**data)
         except Exception as e:
             print(f"Error loading config file: {e}")
-            
+
     # Always allow env var to override if set
     if os.environ.get("GEMINI_API_KEY") and not settings.gemini_api_key:
         settings.gemini_api_key = os.environ["GEMINI_API_KEY"]

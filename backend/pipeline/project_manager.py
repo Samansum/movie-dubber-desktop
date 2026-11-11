@@ -229,12 +229,18 @@ class ProjectManager:
         if not chunk_path.exists():
             raise FileNotFoundError(f"Chunk audio not found: {chunk_path}")
 
+        srts_dir = project_dir / "srts"
+        srts_dir.mkdir(exist_ok=True)
+        subtitle_num = chunk_index + 1
+        srt_file_path = srts_dir / f"subtitle_{subtitle_num}.srt"
+
         entries = transcribe_and_translate_chunk(
             audio_path=str(chunk_path),
             api_key=settings.gemini_api_key,
             target_language=settings.target_language,
             model_name=settings.gemini_model,
-            default_voice="Male"
+            default_voice="Male",
+            output_srt_path=str(srt_file_path)
         )
 
         self.save_chunk_entries(project_id, chunk_index, entries)

@@ -51,12 +51,11 @@
       <!-- Reload / Regenerate Audio Icon -->
       <button
         class="btn btn-icon reload-btn"
-        :class="{ spin: entry.loading }"
         :disabled="entry.loading || !localText.trim()"
         title="Regenerate Audio for this entry (edge-tts)"
         @click="$emit('regenerate-audio', entry)"
       >
-        <RefreshCw :size="15" />
+        <RefreshCw :size="15" :class="{ spin: entry.loading }" />
       </button>
 
       <!-- Preview Audio Icon -->
@@ -101,16 +100,26 @@ const emit = defineEmits([
   'seek-video'
 ])
 
+function detectGenderFromText(text: string): 'Male' | 'Female' | null {
+  if (!text) return null
+  const match = text.match(/\[([MFmf])\]/)
+  if (match) {
+    return match[1].toUpperCase() === 'F' ? 'Female' : 'Male'
+  }
+  return null
+}
+
 const localStart = ref(props.entry.start)
 const localEnd = ref(props.entry.end)
 const localText = ref(props.entry.text)
-const localVoice = ref(props.entry.voice_profile || 'Male')
+const localVoice = ref(detectGenderFromText(props.entry.text) || props.entry.voice_profile || 'Male')
 
 watch(() => props.entry, (newVal) => {
   localStart.value = newVal.start
   localEnd.value = newVal.end
   localText.value = newVal.text
-  localVoice.value = newVal.voice_profile || 'Male'
+  const detected = detectGenderFromText(newVal.text)
+  localVoice.value = detected || newVal.voice_profile || 'Male'
 }, { deep: true })
 
 function onTimeChange() {
@@ -122,16 +131,31 @@ function onTimeChange() {
 }
 
 function onVoiceChange() {
+  const tag = localVoice.value === 'Female' ? '[F]' : '[M]'
+  let updatedText = localText.value || ''
+  if (/^\[([MFmf])\]\s*/.test(updatedText)) {
+    updatedText = updatedText.replace(/^\[([MFmf])\]\s*/, `${tag} `)
+  } else if (!updatedText.startsWith('[')) {
+    updatedText = `${tag} ${updatedText}`
+  }
+  localText.value = updatedText
+
   emit('update-entry', {
     ...props.entry,
-    voice_profile: localVoice.value
+    voice_profile: localVoice.value,
+    text: updatedText
   })
 }
 
 function onTextChange() {
+  const detected = detectGenderFromText(localText.value)
+  if (detected && detected !== localVoice.value) {
+    localVoice.value = detected
+  }
   emit('update-entry', {
     ...props.entry,
-    text: localText.value
+    text: localText.value,
+    voice_profile: localVoice.value
   })
 }
 

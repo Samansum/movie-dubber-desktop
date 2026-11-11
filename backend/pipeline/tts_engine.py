@@ -1,15 +1,43 @@
 import os
+import re
 import asyncio
 import edge_tts
 from pathlib import Path
 from pydub import AudioSegment
 
-MALE_VOICE = "en-US-GuyNeural"
-FEMALE_VOICE = "en-US-JennyNeural"
+MALE_VOICE = "km-KH-PisethNeural"
+FEMALE_VOICE = "km-KH-SreyMomNeural"
+
+def clean_text_for_tts(text: str) -> str:
+    """
+    Cleans SRT text before sending to TTS:
+    - Removes invisible unicode characters Gemini sometimes injects
+    - Strips [M], [F], and other bracket speaker labels
+    - Collapses extra whitespace
+    """
+    if not text:
+        return ""
+
+    invisible_chars = [
+        '\u200b',  # zero-width space
+        '\u200c',  # zero-width non-joiner
+        '\u200d',  # zero-width joiner
+        '\ufeff',  # BOM
+        '\u00ad',  # soft hyphen
+    ]
+    for char in invisible_chars:
+        text = text.replace(char, '')
+
+    # Strip ALL [M]/[F] tags anywhere in the text
+    text = re.sub(r'\[\s*(M|F|Male|Female|MY|FY|MM|FM|MO|FO|MB|FB)\s*\]\s*', '', text, flags=re.IGNORECASE)
+    # Strip any other bracketed speech labels
+    text = re.sub(r'\[.*?\]', '', text)
+    # Collapse multiple whitespaces
+    return ' '.join(text.split()).strip()
 
 def get_voice_for_profile(voice_profile: str, custom_male: str = None, custom_female: str = None) -> str:
     profile = (voice_profile or "").strip().lower()
-    if profile == "female":
+    if profile == "female" or profile == "f":
         return custom_female or FEMALE_VOICE
     return custom_male or MALE_VOICE
 
@@ -18,20 +46,33 @@ async def generate_tts_audio_async(
     output_path: str,
     voice_profile: str = "Male",
     custom_male: str = None,
-    custom_female: str = None
+    custom_female: str = None,
+    max_retries: int = 3
 ) -> str:
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     voice = get_voice_for_profile(voice_profile, custom_male, custom_female)
-    
-    clean_text = text.strip()
+
+    clean_text = clean_text_for_tts(text)
     if not clean_text:
         # Create a tiny silent audio if empty
         silent = AudioSegment.silent(duration=500, frame_rate=44100)
         silent.export(output_path, format="mp3")
         return output_path
-        
-    communicate = edge_tts.Communicate(clean_text, voice)
-    await communicate.save(output_path)
+
+    for attempt in range(1, max_retries + 1):
+        try:
+            communicate = edge_tts.Communicate(clean_text, voice)
+            await communicate.save(output_path)
+            if os.path.exists(output_path) and os.path.getsize(output_path) > 100:
+                return output_path
+        except Exception as e:
+            print(f"  Retry {attempt}/{max_retries} failed for {output_path}: {e}")
+            await asyncio.sleep(1)
+
+    # Fallback to silent segment if TTS failed
+    print(f"[ERROR] Failed TTS after {max_retries} retries for: {clean_text[:40]}")
+    silent = AudioSegment.silent(duration=1000, frame_rate=44100)
+    silent.export(output_path, format="mp3")
     return output_path
 
 def generate_tts_audio(
