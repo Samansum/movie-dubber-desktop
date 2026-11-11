@@ -68,7 +68,7 @@ const filteredChunks = computed(() => {
   const query = searchQuery.value.toLowerCase()
   return props.chunks.filter(chunk => {
     // Check subtitle group number
-    if (`subtitle ${chunk.subtitle_num}`.includes(query)) return true
+    if (`srt ${chunk.subtitle_num}`.includes(query)) return true
     // Check entries text
     return chunk.entries?.some(e => e.text.toLowerCase().includes(query))
   })

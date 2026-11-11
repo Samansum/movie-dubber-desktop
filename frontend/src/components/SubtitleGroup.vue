@@ -5,10 +5,10 @@
       <div class="header-left">
         <ChevronRight :size="18" class="chevron" :class="{ rotated: isExpanded }" />
         <div class="title-block">
-          <span class="group-title">Subtitle {{ chunk.subtitle_num }}</span>
+          <span class="group-title">SRT {{ chunk.subtitle_num }}</span>
           <span class="time-range">{{ formatTime(chunk.start_time) }} - {{ formatTime(chunk.end_time) }}</span>
           <span class="entries-badge">{{ entries.length }} entries</span>
-          <span v-if="chunk.has_dubbed_audio" class="dubbed-badge">Dubbed Ready</span>
+          <span v-if="chunk.has_dubbed_audio" class="dubbed-badge">Dubbed</span>
         </div>
       </div>
 
@@ -28,24 +28,24 @@
         <button
           class="btn btn-secondary group-action-btn gen-audio-btn"
           :disabled="chunk.isGeneratingAudio || entries.length === 0"
-          title="Generate SRT entries audio (edge-tts) and combine into dubbed chunk audio"
+          title="Generate SRT audio"
           @click="onGenerateAudio"
         >
           <Wand2 v-if="!chunk.isGeneratingAudio" :size="14" />
           <Loader2 v-else :size="14" class="spin" />
-          <span>{{ chunk.isGeneratingAudio ? 'Generating...' : 'Generate Chunk Audio' }}</span>
+          <span>{{ chunk.isGeneratingAudio ? 'Generating...' : 'Audio' }}</span>
         </button>
 
         <!-- Regenerate Subtitle Button -->
         <button
           class="btn btn-secondary group-action-btn regen-sub-btn"
           :disabled="chunk.isRegeneratingSub"
-          title="Re-transcribe and translate this audio chunk with Gemini"
+          title="Re-transcribe and translate"
           @click="onRegenerateSub"
         >
           <Sparkles v-if="!chunk.isRegeneratingSub" :size="14" />
           <Loader2 v-else :size="14" class="spin" />
-          <span>{{ chunk.isRegeneratingSub ? 'Transcribing...' : 'Regenerate Subtitle' }}</span>
+          <span>{{ chunk.isRegeneratingSub ? 'Transcribing...' : 'Transcribe' }}</span>
         </button>
       </div>
     </div>
@@ -285,6 +285,7 @@ function triggerAutoSave() {
       font-weight: 600;
       font-size: 14px;
       color: var(--text-main);
+      text-wrap: nowrap;
     }
 
     .time-range {

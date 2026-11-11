@@ -55,7 +55,7 @@
               active: currentTime >= chunk.start_time && currentTime < chunk.end_time,
               dubbed: chunk.has_dubbed_audio
             }"
-            :title="`Subtitle ${chunk.subtitle_num} (${formatTime(chunk.start_time)} - ${formatTime(chunk.end_time)})`"
+            :title="`SRT ${chunk.subtitle_num} (${formatTime(chunk.start_time)} - ${formatTime(chunk.end_time)})`"
           ></div>
           <!-- Current Played Bar -->
           <div
