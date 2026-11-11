@@ -7,8 +7,9 @@
         :src="videoStreamUrl"
         @timeupdate="onTimeUpdate"
         @loadedmetadata="onLoadedMetadata"
-        @play="isPlaying = true"
-        @pause="isPlaying = false"
+        @play="onVideoPlay"
+        @pause="onVideoPause"
+        @seeked="onVideoSeeked"
         @click="togglePlay"
       ></video>
 
@@ -34,6 +35,8 @@
         ref="dubbedAudioRef"
         :src="dubbedAudioUrl"
         preload="auto"
+        @canplay="onAudioCanPlay"
+        @loadedmetadata="onAudioLoadedMetadata"
       ></audio>
     </div>
 
@@ -125,7 +128,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch, onMounted, onUnmounted } from 'vue'
+import { computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import {
   Play,
   Pause,
@@ -186,15 +189,79 @@ const progressPercent = computed(() => {
   return Math.min(100, Math.max(0, (currentTime.value / duration.value) * 100))
 })
 
+function syncAndPlayDubbedAudio() {
+  if (!dubbedAudioRef.value || !currentChunk.value || !hasCurrentChunkDubbed.value) {
+    if (dubbedAudioRef.value && !dubbedAudioRef.value.paused) {
+      dubbedAudioRef.value.pause()
+    }
+    return
+  }
+  if (isMuteDubbed.value) {
+    if (!dubbedAudioRef.value.paused) {
+      dubbedAudioRef.value.pause()
+    }
+    return
+  }
+
+  const chunkOffset = Math.max(0, (videoRef.value?.currentTime ?? currentTime.value) - currentChunk.value.start_time)
+
+  if (dubbedAudioRef.value.readyState >= 1) {
+    if (Math.abs(dubbedAudioRef.value.currentTime - chunkOffset) > 0.15) {
+      dubbedAudioRef.value.currentTime = chunkOffset
+    }
+  }
+
+  if (videoRef.value && !videoRef.value.paused) {
+    dubbedAudioRef.value.play().catch(() => {})
+  } else {
+    dubbedAudioRef.value.pause()
+  }
+}
+
+function onAudioCanPlay() {
+  syncAndPlayDubbedAudio()
+}
+
+function onAudioLoadedMetadata() {
+  syncAndPlayDubbedAudio()
+}
+
+function onVideoPlay() {
+  isPlaying.value = true
+  if (videoRef.value) {
+    videoRef.value.muted = isMuteOriginal.value
+  }
+  syncAndPlayDubbedAudio()
+}
+
+function onVideoPause() {
+  isPlaying.value = false
+  if (dubbedAudioRef.value) {
+    dubbedAudioRef.value.pause()
+  }
+}
+
+function onVideoSeeked() {
+  if (videoRef.value) {
+    currentTime.value = videoRef.value.currentTime
+  }
+  syncAndPlayDubbedAudio()
+}
+
 function onTimeUpdate() {
   if (videoRef.value) {
     currentTime.value = videoRef.value.currentTime
     
     // Sync dubbed audio playback position if active
-    if (dubbedAudioRef.value && currentChunk.value && !isMuteDubbed.value) {
-      const chunkOffset = currentTime.value - currentChunk.value.start_time
-      if (Math.abs(dubbedAudioRef.value.currentTime - chunkOffset) > 0.3) {
-        dubbedAudioRef.value.currentTime = Math.max(0, chunkOffset)
+    if (dubbedAudioRef.value && currentChunk.value && hasCurrentChunkDubbed.value && !isMuteDubbed.value) {
+      const chunkOffset = Math.max(0, currentTime.value - currentChunk.value.start_time)
+      if (dubbedAudioRef.value.readyState >= 1 && Math.abs(dubbedAudioRef.value.currentTime - chunkOffset) > 0.25) {
+        dubbedAudioRef.value.currentTime = chunkOffset
+      }
+
+      // If video is playing but audio got paused (e.g. after src change), resume audio
+      if (!videoRef.value.paused && dubbedAudioRef.value.paused && dubbedAudioRef.value.readyState >= 2) {
+        dubbedAudioRef.value.play().catch(() => {})
       }
     }
   }
@@ -203,6 +270,7 @@ function onTimeUpdate() {
 function onLoadedMetadata() {
   if (videoRef.value) {
     duration.value = videoRef.value.duration || currentProject.value?.video_duration || 0
+    videoRef.value.muted = isMuteOriginal.value
   }
 }
 
@@ -228,10 +296,38 @@ function toggleFullscreen() {
   }
 }
 
+// Watch dubbed audio URL for chunk changes
+watch(dubbedAudioUrl, async (newUrl) => {
+  if (!newUrl) {
+    if (dubbedAudioRef.value) {
+      dubbedAudioRef.value.pause()
+    }
+    return
+  }
+
+  await nextTick()
+  if (dubbedAudioRef.value) {
+    dubbedAudioRef.value.load()
+    syncAndPlayDubbedAudio()
+  }
+})
+
 // Watch dubbed audio mute state
 watch(isMuteDubbed, (muted) => {
   if (dubbedAudioRef.value) {
     dubbedAudioRef.value.muted = muted
+    if (muted) {
+      dubbedAudioRef.value.pause()
+    } else if (videoRef.value && !videoRef.value.paused && hasCurrentChunkDubbed.value) {
+      syncAndPlayDubbedAudio()
+    }
+  }
+})
+
+// Watch original audio mute state
+watch(isMuteOriginal, (muted) => {
+  if (videoRef.value) {
+    videoRef.value.muted = muted
   }
 })
 
@@ -245,6 +341,9 @@ function onKeyDown(e: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeyDown)
+  if (videoRef.value) {
+    videoRef.value.muted = isMuteOriginal.value
+  }
 })
 
 onUnmounted(() => {

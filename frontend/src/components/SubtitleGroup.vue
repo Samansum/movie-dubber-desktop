@@ -133,7 +133,7 @@ const {
   generateChunkAudio,
   regenerateEntryAudio
 } = useProject()
-const { currentTime, formatTime, seekTo, togglePlay, videoRef } = useVideoPlayer()
+const { currentTime, formatTime, seekTo, togglePlay, play, videoRef } = useVideoPlayer()
 
 const localExpanded = ref(props.initiallyExpanded !== false)
 
@@ -180,7 +180,7 @@ function playChunk() {
   // Plays video at start time of this chunk in video
   seekTo(props.chunk.start_time)
   if (videoRef.value && videoRef.value.paused) {
-    togglePlay()
+    play()
   }
 }
 

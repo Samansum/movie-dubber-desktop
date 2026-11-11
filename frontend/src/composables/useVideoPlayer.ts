@@ -20,28 +20,36 @@ export function useVideoPlayer() {
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
   }
 
+  function play() {
+    if (!videoRef.value) return
+    videoRef.value.muted = isMuteOriginal.value
+    videoRef.value.play().catch(() => {})
+    if (dubbedAudioRef.value && !isMuteDubbed.value) {
+      dubbedAudioRef.value.play().catch(() => {})
+    }
+  }
+
+  function pause() {
+    if (!videoRef.value) return
+    videoRef.value.pause()
+    if (dubbedAudioRef.value) {
+      dubbedAudioRef.value.pause()
+    }
+  }
+
   function togglePlay() {
     if (!videoRef.value) return
     if (videoRef.value.paused) {
-      videoRef.value.play()
-      if (dubbedAudioRef.value && !isMuteDubbed.value) {
-        videoRef.value.muted = isMuteOriginal.value;
-        dubbedAudioRef.value.play()
-      }
+      play()
     } else {
-      videoRef.value.pause()
-      if (dubbedAudioRef.value) {
-        dubbedAudioRef.value.pause()
-      }
+      pause()
     }
   }
 
   function seekTo(timeInSeconds: number) {
     if (!videoRef.value) return
     videoRef.value.currentTime = timeInSeconds
-    if (dubbedAudioRef.value) {
-      dubbedAudioRef.value.currentTime = timeInSeconds
-    }
+    currentTime.value = timeInSeconds
   }
 
   function toggleMuteOriginal() {
@@ -67,6 +75,8 @@ export function useVideoPlayer() {
     videoRef,
     dubbedAudioRef,
     formatTime,
+    play,
+    pause,
     togglePlay,
     seekTo,
     toggleMuteOriginal,
