@@ -3,7 +3,7 @@ import { ref } from 'vue'
 const currentTime = ref<number>(0)
 const duration = ref<number>(0)
 const isPlaying = ref<boolean>(false)
-const isMuteOriginal = ref<boolean>(false)
+const isMuteOriginal = ref<boolean>(true)
 const isMuteDubbed = ref<boolean>(false)
 const videoRef = ref<HTMLVideoElement | null>(null)
 const dubbedAudioRef = ref<HTMLAudioElement | null>(null)
@@ -25,6 +25,7 @@ export function useVideoPlayer() {
     if (videoRef.value.paused) {
       videoRef.value.play()
       if (dubbedAudioRef.value && !isMuteDubbed.value) {
+        videoRef.value.muted = isMuteOriginal.value;
         dubbedAudioRef.value.play()
       }
     } else {

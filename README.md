@@ -1,6 +1,6 @@
 # Video Dubber Studio
 
-A desktop application for AI video dubbing built with **Electron**, **Vue 3**, **Vite**, **TypeScript**, **SCSS**, and a **Python sidecar backend** (FastAPI, Google GenAI Gemini, edge-tts, ffmpeg).
+A desktop application for AI video dubbing built with **Electron**, **Vue 3**, **Vite**, **TypeScript**, **SCSS**, and a **Python sidecar backend** (Litestar, Google GenAI Gemini, edge-tts, ffmpeg).
 
 ---
 
@@ -56,7 +56,7 @@ video-dubber/
 ├── backend/
 │   ├── .venv/                      # Python virtual environment
 │   ├── requirements.txt            # Python dependencies
-│   ├── main.py                     # FastAPI sidecar server
+│   ├── main.py                     # Litestar sidecar server
 │   ├── config.py                   # App configuration & settings
 │   └── pipeline/
 │       ├── audio_extractor.py      # ffmpeg audio extraction & silence chunking

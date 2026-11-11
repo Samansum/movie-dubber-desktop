@@ -15,27 +15,19 @@ if hasattr(sys.stderr, "reconfigure"):
     except Exception:
         pass
 
-from fastapi import FastAPI, HTTPException, Query, Request, BackgroundTasks
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, JSONResponse
-from pydantic import BaseModel
-
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from litestar import Litestar, Request, delete, get, post
+from litestar.config.cors import CORSConfig
+from litestar.exceptions import HTTPException
+from litestar.openapi.config import OpenAPIConfig
+from litestar.response import Stream
+from pydantic import BaseModel
 
 from backend.config import get_settings, save_settings, AppSettings
 from backend.pipeline.project_manager import ProjectManager
 from backend.pipeline.video_exporter import export_final_video
-
-app = FastAPI(title="Video Dubber Sidecar API", version="1.0.0")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 pm = ProjectManager()
 
@@ -63,41 +55,43 @@ class ExportRequest(BaseModel):
     output_dir: str
     output_filename: Optional[str] = None
 
-@app.get("/api/health")
-def health():
+@get("/api/health", sync_to_thread=False)
+def health() -> Dict[str, str]:
     return {"status": "ok", "app": "Video Dubber Sidecar"}
 
-@app.get("/api/settings")
-def get_current_settings():
+@get("/api/settings", sync_to_thread=False)
+def get_current_settings() -> Dict[str, Any]:
     return get_settings().model_dump()
 
-@app.post("/api/settings")
-def update_settings(settings: AppSettings):
-    save_settings(settings)
+@post("/api/settings", status_code=200, sync_to_thread=False)
+def update_settings(data: AppSettings) -> Dict[str, Any]:
+    save_settings(data)
     global pm
-    pm = ProjectManager(settings.base_dir)
-    return {"success": True, "settings": settings.model_dump()}
+    pm = ProjectManager(data.base_dir)
+    return {"success": True, "settings": data.model_dump()}
 
-@app.get("/api/projects")
-def list_projects():
+@get("/api/projects", sync_to_thread=True)
+def list_projects() -> List[Dict[str, Any]]:
     try:
         return pm.list_projects()
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/projects/create")
-def create_project(req: CreateProjectRequest):
+@post("/api/projects/create", status_code=200, sync_to_thread=True)
+def create_project(data: CreateProjectRequest) -> Dict[str, Any]:
     try:
-        if not os.path.exists(req.video_path):
-            raise HTTPException(status_code=400, detail=f"File does not exist: {req.video_path}")
-        project = pm.create_project(req.video_path)
+        if not os.path.exists(data.video_path):
+            raise HTTPException(status_code=400, detail=f"File does not exist: {data.video_path}")
+        project = pm.create_project(data.video_path)
         return project
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"Error creating project: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/api/projects/{project_id}")
-def get_project(project_id: str):
+@get("/api/projects/{project_id:str}", sync_to_thread=True)
+def get_project(project_id: str) -> Dict[str, Any]:
     try:
         return pm.get_project(project_id)
     except FileNotFoundError:
@@ -105,59 +99,61 @@ def get_project(project_id: str):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.delete("/api/projects/{project_id}")
-def delete_project(project_id: str):
+@delete("/api/projects/{project_id:str}", status_code=200, sync_to_thread=True)
+def delete_project(project_id: str) -> Dict[str, Any]:
     try:
         success = pm.delete_project(project_id)
         if not success:
             raise HTTPException(status_code=404, detail="Project not found")
         return {"success": True}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/projects/{project_id}/save-entries")
-def save_entries(project_id: str, req: UpdateEntriesRequest):
+@post("/api/projects/{project_id:str}/save-entries", status_code=200, sync_to_thread=True)
+def save_entries(project_id: str, data: UpdateEntriesRequest) -> Dict[str, Any]:
     try:
-        res = pm.save_chunk_entries(project_id, req.chunk_index, req.entries)
+        res = pm.save_chunk_entries(project_id, data.chunk_index, data.entries)
         return res
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/projects/{project_id}/regenerate-subtitle")
-def regenerate_subtitle(project_id: str, req: RegenerateSubtitleRequest):
+@post("/api/projects/{project_id:str}/regenerate-subtitle", status_code=200, sync_to_thread=True)
+def regenerate_subtitle(project_id: str, data: RegenerateSubtitleRequest) -> Dict[str, Any]:
     try:
-        entries = pm.regenerate_chunk_subtitle(project_id, req.chunk_index)
+        entries = pm.regenerate_chunk_subtitle(project_id, data.chunk_index)
         return {"success": True, "entries": entries}
     except Exception as e:
         print(f"Error regenerating subtitle: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/projects/{project_id}/generate-chunk-audio")
-def generate_chunk_audio(project_id: str, req: GenerateChunkAudioRequest):
+@post("/api/projects/{project_id:str}/generate-chunk-audio", status_code=200, sync_to_thread=True)
+def generate_chunk_audio(project_id: str, data: GenerateChunkAudioRequest) -> Dict[str, Any]:
     try:
-        path = pm.generate_chunk_audio(project_id, req.chunk_index)
+        path = pm.generate_chunk_audio(project_id, data.chunk_index)
         return {"success": True, "dubbed_audio_path": path}
     except Exception as e:
         print(f"Error generating chunk audio: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/projects/{project_id}/regenerate-entry-audio")
-def regenerate_entry_audio(project_id: str, req: RegenerateEntryAudioRequest):
+@post("/api/projects/{project_id:str}/regenerate-entry-audio", status_code=200, sync_to_thread=True)
+def regenerate_entry_audio(project_id: str, data: RegenerateEntryAudioRequest) -> Dict[str, Any]:
     try:
         path = pm.regenerate_entry_audio(
             project_id=project_id,
-            chunk_index=req.chunk_index,
-            entry_id=req.entry_id,
-            text=req.text,
-            voice_profile=req.voice_profile
+            chunk_index=data.chunk_index,
+            entry_id=data.entry_id,
+            text=data.text,
+            voice_profile=data.voice_profile
         )
         return {"success": True, "audio_path": path}
     except Exception as e:
         print(f"Error regenerating entry audio: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/projects/{project_id}/export")
-def export_project(project_id: str, req: ExportRequest):
+@post("/api/projects/{project_id:str}/export", status_code=200, sync_to_thread=True)
+def export_project(project_id: str, data: ExportRequest) -> Dict[str, Any]:
     try:
         project = pm.get_project(project_id)
         original_video = project.get("original_video_path", "")
@@ -180,11 +176,11 @@ def export_project(project_id: str, req: ExportRequest):
                 
             dubbed_paths.append(str(dubbed_file))
 
-        output_filename = req.output_filename or f"{project.get('name', project_id)}_dubbed.mp4"
+        output_filename = data.output_filename or f"{project.get('name', project_id)}_dubbed.mp4"
         final_video_path = export_final_video(
             original_video_path=original_video,
             chunk_dubbed_paths=dubbed_paths,
-            output_dir=req.output_dir,
+            output_dir=data.output_dir,
             output_filename=output_filename,
             temp_dir=temp_dir
         )
@@ -193,12 +189,14 @@ def export_project(project_id: str, req: ExportRequest):
             "success": True,
             "exported_file": final_video_path
         }
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"Error exporting project: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/api/media/stream")
-async def stream_media(request: Request, path: str = Query(...)):
+@get("/api/media/stream", sync_to_thread=False)
+def stream_media(request: Request, path: str) -> Stream:
     """
     HTTP Range streaming endpoint for video and audio playback.
     Enables seeking in HTML5 video and audio players.
@@ -241,19 +239,18 @@ async def stream_media(request: Request, path: str = Query(...)):
                 bytes_left = chunk_size
                 while bytes_left > 0:
                     read_bytes = min(bytes_left, 1024 * 1024)
-                    data = f.read(read_bytes)
-                    if not data:
+                    buf = f.read(read_bytes)
+                    if not buf:
                         break
-                    bytes_left -= len(data)
-                    yield data
+                    bytes_left -= len(buf)
+                    yield buf
 
         headers = {
             "Content-Range": f"bytes {start}-{end}/{file_size}",
             "Accept-Ranges": "bytes",
             "Content-Length": str(chunk_size),
-            "Content-Type": content_type,
         }
-        return StreamingResponse(iterfile(), status_code=206, headers=headers)
+        return Stream(iterfile(), status_code=206, headers=headers, media_type=content_type)
     else:
         def iterfile():
             with open(path, "rb") as f:
@@ -263,9 +260,38 @@ async def stream_media(request: Request, path: str = Query(...)):
         headers = {
             "Accept-Ranges": "bytes",
             "Content-Length": str(file_size),
-            "Content-Type": content_type,
         }
-        return StreamingResponse(iterfile(), headers=headers)
+        return Stream(iterfile(), status_code=200, headers=headers, media_type=content_type)
+
+cors_config = CORSConfig(
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app = Litestar(
+    route_handlers=[
+        health,
+        get_current_settings,
+        update_settings,
+        list_projects,
+        create_project,
+        get_project,
+        delete_project,
+        save_entries,
+        regenerate_subtitle,
+        generate_chunk_audio,
+        regenerate_entry_audio,
+        export_project,
+        stream_media,
+    ],
+    cors_config=cors_config,
+    openapi_config=OpenAPIConfig(
+        title="Video Dubber Sidecar API",
+        version="1.0.0",
+    ),
+)
 
 if __name__ == "__main__":
     import uvicorn

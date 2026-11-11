@@ -93,7 +93,7 @@
           <div class="audio-toggle" :class="{ muted: isMuteOriginal }" @click="toggleMuteOriginal">
             <VolumeX v-if="isMuteOriginal" :size="16" />
             <Volume2 v-else :size="16" />
-            <span>Original Audio</span>
+            <span>Original</span>
             <span class="state-pill">{{ isMuteOriginal ? 'Muted' : 'Active' }}</span>
           </div>
 
@@ -108,7 +108,7 @@
           >
             <VolumeX v-if="isMuteDubbed || !hasCurrentChunkDubbed" :size="16" />
             <Volume2 v-else :size="16" />
-            <span>Dubbed Audio</span>
+            <span>Dubbed</span>
             <span class="state-pill">
               {{ !hasCurrentChunkDubbed ? 'No Audio' : isMuteDubbed ? 'Muted' : 'Active' }}
             </span>
