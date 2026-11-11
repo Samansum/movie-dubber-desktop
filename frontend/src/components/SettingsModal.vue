@@ -65,20 +65,62 @@
         <!-- Edge-TTS Voices (Select) -->
         <div class="form-row">
           <div class="form-group flex-1">
-            <label class="form-label">Default Male Voice (edge-tts)</label>
-            <select v-model="settings.male_voice" class="input-field select-field font-mono">
-              <option v-for="voice in MALE_VOICE_OPTIONS" :key="voice.id" :value="voice.id">
-                {{ voice.label }}
-              </option>
+            <label class="form-label">Default Male Voice</label>
+            <select
+              v-model="settings.male_voice"
+              class="input-field select-field font-mono voice-select"
+              :title="settings.male_voice"
+            >
+              <optgroup :label="`${selectedLang.shortName} Voices`">
+                <option
+                  v-for="voice in currentMaleVoices"
+                  :key="voice.id"
+                  :value="voice.id"
+                  :title="voice.id"
+                >
+                  {{ truncateText(voice.label, 24) }}
+                </option>
+              </optgroup>
+              <optgroup v-if="otherMaleVoices.length > 0" label="Other Languages">
+                <option
+                  v-for="voice in otherMaleVoices"
+                  :key="voice.id"
+                  :value="voice.id"
+                  :title="voice.id"
+                >
+                  {{ truncateText(voice.label, 24) }}
+                </option>
+              </optgroup>
             </select>
           </div>
 
           <div class="form-group flex-1">
-            <label class="form-label">Default Female Voice (edge-tts)</label>
-            <select v-model="settings.female_voice" class="input-field select-field font-mono">
-              <option v-for="voice in FEMALE_VOICE_OPTIONS" :key="voice.id" :value="voice.id">
-                {{ voice.label }}
-              </option>
+            <label class="form-label">Default Female Voice</label>
+            <select
+              v-model="settings.female_voice"
+              class="input-field select-field font-mono voice-select"
+              :title="settings.female_voice"
+            >
+              <optgroup :label="`${selectedLang.shortName} Voices`">
+                <option
+                  v-for="voice in currentFemaleVoices"
+                  :key="voice.id"
+                  :value="voice.id"
+                  :title="voice.id"
+                >
+                  {{ truncateText(voice.label, 24) }}
+                </option>
+              </optgroup>
+              <optgroup v-if="otherFemaleVoices.length > 0" label="Other Languages">
+                <option
+                  v-for="voice in otherFemaleVoices"
+                  :key="voice.id"
+                  :value="voice.id"
+                  :title="voice.id"
+                >
+                  {{ truncateText(voice.label, 24) }}
+                </option>
+              </optgroup>
             </select>
           </div>
         </div>
@@ -107,7 +149,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import {
   Settings,
   X,
@@ -126,46 +168,58 @@ const isSaving = ref(false)
 interface LanguageOption {
   code: string
   name: string
+  shortName: string
   defaultMale: string
   defaultFemale: string
 }
 
+interface VoiceOption {
+  id: string
+  label: string
+  lang: string
+}
+
 const LANGUAGE_OPTIONS: LanguageOption[] = [
-  { code: 'kh', name: '🇰🇭 Khmer (ភាសាខ្មែរ)', defaultMale: 'km-KH-PisethNeural', defaultFemale: 'km-KH-SreyMomNeural' },
-  { code: 'vi', name: '🇻🇳 Vietnamese (Tiếng Việt)', defaultMale: 'vi-VN-NamMinhNeural', defaultFemale: 'vi-VN-HoaiMyNeural' },
-  { code: 'th', name: '🇹🇭 Thai (ไทย)', defaultMale: 'th-TH-NiwatNeural', defaultFemale: 'th-TH-PremwadeeNeural' },
-  { code: 'tl', name: '🇵🇭 Filipino (Tagalog)', defaultMale: 'fil-PH-AngeloNeural', defaultFemale: 'fil-PH-BlessicaNeural' },
-  { code: 'id', name: '🇮🇩 Indonesian (Bahasa)', defaultMale: 'id-ID-ArdiNeural', defaultFemale: 'id-ID-GadisNeural' },
-  { code: 'ms', name: '🇲🇾 Malay (Melayu)', defaultMale: 'ms-MY-OsmanNeural', defaultFemale: 'ms-MY-YasminNeural' },
-  { code: 'en', name: '🇺🇸 English (US)', defaultMale: 'en-US-GuyNeural', defaultFemale: 'en-US-JennyNeural' },
+  { code: 'kh', name: '🇰🇭 Khmer (ភាសាខ្មែរ)', shortName: 'Khmer', defaultMale: 'km-KH-PisethNeural', defaultFemale: 'km-KH-SreyMomNeural' },
+  { code: 'vi', name: '🇻🇳 Vietnamese (Tiếng Việt)', shortName: 'Vietnamese', defaultMale: 'vi-VN-NamMinhNeural', defaultFemale: 'vi-VN-HoaiMyNeural' },
+  { code: 'th', name: '🇹🇭 Thai (ไทย)', shortName: 'Thai', defaultMale: 'th-TH-NiwatNeural', defaultFemale: 'th-TH-PremwadeeNeural' },
+  { code: 'tl', name: '🇵🇭 Filipino (Tagalog)', shortName: 'Filipino', defaultMale: 'fil-PH-AngeloNeural', defaultFemale: 'fil-PH-BlessicaNeural' },
+  { code: 'id', name: '🇮🇩 Indonesian (Bahasa)', shortName: 'Indonesian', defaultMale: 'id-ID-ArdiNeural', defaultFemale: 'id-ID-GadisNeural' },
+  { code: 'ms', name: '🇲🇾 Malay (Melayu)', shortName: 'Malay', defaultMale: 'ms-MY-OsmanNeural', defaultFemale: 'ms-MY-YasminNeural' },
+  { code: 'en', name: '🇺🇸 English (US)', shortName: 'English', defaultMale: 'en-US-GuyNeural', defaultFemale: 'en-US-JennyNeural' },
 ]
 
-const MALE_VOICE_OPTIONS = [
-  { id: 'km-KH-PisethNeural', label: 'Khmer - Piseth (km-KH-PisethNeural)' },
-  { id: 'vi-VN-NamMinhNeural', label: 'Vietnamese - Nam Minh (vi-VN-NamMinhNeural)' },
-  { id: 'th-TH-NiwatNeural', label: 'Thai - Niwat (th-TH-NiwatNeural)' },
-  { id: 'fil-PH-AngeloNeural', label: 'Filipino - Angelo (fil-PH-AngeloNeural)' },
-  { id: 'id-ID-ArdiNeural', label: 'Indonesian - Ardi (id-ID-ArdiNeural)' },
-  { id: 'ms-MY-OsmanNeural', label: 'Malay - Osman (ms-MY-OsmanNeural)' },
-  { id: 'en-US-GuyNeural', label: 'English - Guy (en-US-GuyNeural)' },
-  { id: 'en-US-AndrewNeural', label: 'English - Andrew (en-US-AndrewNeural)' },
-  { id: 'en-US-BrianNeural', label: 'English - Brian (en-US-BrianNeural)' },
-  { id: 'en-US-ChristopherNeural', label: 'English - Christopher (en-US-ChristopherNeural)' },
-  { id: 'en-US-EricNeural', label: 'English - Eric (en-US-EricNeural)' },
+const MALE_VOICE_OPTIONS: VoiceOption[] = [
+  { id: 'km-KH-PisethNeural', label: 'Khmer - Piseth (km-KH)', lang: 'kh' },
+  { id: 'vi-VN-NamMinhNeural', label: 'Vietnamese - Nam Minh (vi-VN)', lang: 'vi' },
+  { id: 'th-TH-NiwatNeural', label: 'Thai - Niwat (th-TH)', lang: 'th' },
+  { id: 'fil-PH-AngeloNeural', label: 'Filipino - Angelo (fil-PH)', lang: 'tl' },
+  { id: 'id-ID-ArdiNeural', label: 'Indonesian - Ardi (id-ID)', lang: 'id' },
+  { id: 'ms-MY-OsmanNeural', label: 'Malay - Osman (ms-MY)', lang: 'ms' },
+  { id: 'en-US-GuyNeural', label: 'English - Guy (en-US)', lang: 'en' },
+  { id: 'en-US-AndrewNeural', label: 'English - Andrew (en-US)', lang: 'en' },
+  { id: 'en-US-BrianNeural', label: 'English - Brian (en-US)', lang: 'en' },
+  { id: 'en-US-ChristopherNeural', label: 'English - Christopher (en-US)', lang: 'en' },
+  { id: 'en-US-EricNeural', label: 'English - Eric (en-US)', lang: 'en' },
 ]
 
-const FEMALE_VOICE_OPTIONS = [
-  { id: 'km-KH-SreyMomNeural', label: 'Khmer - Srey Mom (km-KH-SreyMomNeural)' },
-  { id: 'vi-VN-HoaiMyNeural', label: 'Vietnamese - Hoai My (vi-VN-HoaiMyNeural)' },
-  { id: 'th-TH-PremwadeeNeural', label: 'Thai - Premwadee (th-TH-PremwadeeNeural)' },
-  { id: 'fil-PH-BlessicaNeural', label: 'Filipino - Blessica (fil-PH-BlessicaNeural)' },
-  { id: 'id-ID-GadisNeural', label: 'Indonesian - Gadis (id-ID-GadisNeural)' },
-  { id: 'ms-MY-YasminNeural', label: 'Malay - Yasmin (ms-MY-YasminNeural)' },
-  { id: 'en-US-JennyNeural', label: 'English - Jenny (en-US-JennyNeural)' },
-  { id: 'en-US-AriaNeural', label: 'English - Aria (en-US-AriaNeural)' },
-  { id: 'en-US-AnaNeural', label: 'English - Ana (en-US-AnaNeural)' },
-  { id: 'en-US-MichelleNeural', label: 'English - Michelle (en-US-MichelleNeural)' },
+const FEMALE_VOICE_OPTIONS: VoiceOption[] = [
+  { id: 'km-KH-SreyMomNeural', label: 'Khmer - Srey Mom (km-KH)', lang: 'kh' },
+  { id: 'vi-VN-HoaiMyNeural', label: 'Vietnamese - Hoai My (vi-VN)', lang: 'vi' },
+  { id: 'th-TH-PremwadeeNeural', label: 'Thai - Premwadee (th-TH)', lang: 'th' },
+  { id: 'fil-PH-BlessicaNeural', label: 'Filipino - Blessica (fil-PH)', lang: 'tl' },
+  { id: 'id-ID-GadisNeural', label: 'Indonesian - Gadis (id-ID)', lang: 'id' },
+  { id: 'ms-MY-YasminNeural', label: 'Malay - Yasmin (ms-MY)', lang: 'ms' },
+  { id: 'en-US-JennyNeural', label: 'English - Jenny (en-US)', lang: 'en' },
+  { id: 'en-US-AriaNeural', label: 'English - Aria (en-US)', lang: 'en' },
+  { id: 'en-US-AnaNeural', label: 'English - Ana (en-US)', lang: 'en' },
+  { id: 'en-US-MichelleNeural', label: 'English - Michelle (en-US)', lang: 'en' },
 ]
+
+function truncateText(str: string, maxLen: number = 24): string {
+  if (!str) return ''
+  return str.length > maxLen ? str.slice(0, maxLen - 1) + '…' : str
+}
 
 function normalizeLangCode(val: string): string {
   const lower = (val || '').toLowerCase().trim()
@@ -179,14 +233,6 @@ function normalizeLangCode(val: string): string {
   return 'kh'
 }
 
-function onLanguageChange() {
-  const selected = LANGUAGE_OPTIONS.find(l => l.code === settings.value.target_language)
-  if (selected) {
-    settings.value.male_voice = selected.defaultMale
-    settings.value.female_voice = selected.defaultFemale
-  }
-}
-
 const settings = ref<AppSettings>({
   base_dir: 'D:/movies-dubber',
   gemini_api_key: '',
@@ -197,18 +243,60 @@ const settings = ref<AppSettings>({
   chunk_target_seconds: 420
 })
 
+const selectedLang = computed(() => {
+  const code = normalizeLangCode(settings.value.target_language)
+  return LANGUAGE_OPTIONS.find(l => l.code === code) || LANGUAGE_OPTIONS[0]
+})
+
+const currentMaleVoices = computed(() => {
+  return MALE_VOICE_OPTIONS.filter(v => v.lang === selectedLang.value.code)
+})
+
+const otherMaleVoices = computed(() => {
+  return MALE_VOICE_OPTIONS.filter(v => v.lang !== selectedLang.value.code)
+})
+
+const currentFemaleVoices = computed(() => {
+  return FEMALE_VOICE_OPTIONS.filter(v => v.lang === selectedLang.value.code)
+})
+
+const otherFemaleVoices = computed(() => {
+  return FEMALE_VOICE_OPTIONS.filter(v => v.lang !== selectedLang.value.code)
+})
+
+function applyDefaultVoicesForLang(langCode: string) {
+  const normalized = normalizeLangCode(langCode)
+  const langMatch = LANGUAGE_OPTIONS.find(l => l.code === normalized)
+  if (langMatch) {
+    settings.value.male_voice = langMatch.defaultMale
+    settings.value.female_voice = langMatch.defaultFemale
+  }
+}
+
+function onLanguageChange(event?: Event) {
+  const target = event?.target as HTMLSelectElement | null
+  const code = normalizeLangCode(target?.value || settings.value.target_language)
+  settings.value.target_language = code
+  applyDefaultVoicesForLang(code)
+}
+
+watch(() => settings.value.target_language, (newLang) => {
+  applyDefaultVoicesForLang(newLang)
+})
+
 onMounted(async () => {
   try {
     const loaded = await api.getSettings()
     if (loaded) {
       loaded.target_language = normalizeLangCode(loaded.target_language)
-      // If voices are empty or match old defaults when switching to Khmer
       const langMatch = LANGUAGE_OPTIONS.find(l => l.code === loaded.target_language)
       if (langMatch) {
-        if (!loaded.male_voice || loaded.male_voice.includes('en-US') && loaded.target_language !== 'en') {
+        const validMale = MALE_VOICE_OPTIONS.some(v => v.id === loaded.male_voice)
+        const validFemale = FEMALE_VOICE_OPTIONS.some(v => v.id === loaded.female_voice)
+        if (!loaded.male_voice || !validMale) {
           loaded.male_voice = langMatch.defaultMale
         }
-        if (!loaded.female_voice || loaded.female_voice.includes('en-US') && loaded.target_language !== 'en') {
+        if (!loaded.female_voice || !validFemale) {
           loaded.female_voice = langMatch.defaultFemale
         }
       }
@@ -235,6 +323,8 @@ async function save() {
 <style scoped lang="scss">
 .settings-modal {
   max-width: 580px;
+  width: 100%;
+  overflow-x: hidden;
 }
 
 .modal-header {
@@ -266,21 +356,32 @@ async function save() {
   flex-direction: column;
   gap: 16px;
   overflow-y: auto;
+  overflow-x: hidden;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .form-group {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 
   &.flex-1 {
-    flex: 1;
+    flex: 1 1 0px;
+    min-width: 0;
+    max-width: calc(50% - 7px);
+    overflow: hidden;
+    box-sizing: border-box;
   }
 }
 
 .form-row {
   display: flex;
   gap: 14px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .form-label {
@@ -289,6 +390,9 @@ async function save() {
   color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 
   .required {
     color: var(--danger);
@@ -323,14 +427,32 @@ async function save() {
   background-repeat: no-repeat;
   background-position: right 10px center;
   background-size: 14px;
-  padding-right: 32px;
+  padding-right: 28px;
   cursor: pointer;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 
-  option {
+  option, optgroup {
     background: #0f172a;
     color: #f8fafc;
     padding: 8px;
+    max-width: 100%;
   }
+}
+
+.voice-select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .modal-footer {
