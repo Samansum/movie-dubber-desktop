@@ -1,5 +1,10 @@
 <template>
-  <tr class="srt-row" :class="{ 'is-active': isActive }">
+  <tr
+    class="srt-row"
+    :class="{ 'is-active': isActive }"
+    :data-entry-id="entry.id"
+    :data-chunk-index="chunkIndex"
+  >
     <!-- Number Column -->
     <td class="col-num">
       <span class="num-badge" @click="$emit('seek-video', entry.start)">
@@ -266,7 +271,20 @@ function previewAudio() {
   }
 
   &.is-active {
-    background: rgba(59, 130, 246, 0.08);
+    background: rgba(59, 130, 246, 0.14);
+    box-shadow: inset 3px 0 0 var(--accent);
+
+    .num-badge {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--accent);
+      font-weight: 700;
+      box-shadow: 0 0 8px var(--primary-glow);
+    }
+
+    .time-input {
+      border-color: rgba(59, 130, 246, 0.4);
+    }
   }
 
   td {

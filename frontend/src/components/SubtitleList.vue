@@ -18,6 +18,20 @@
           />
         </div>
 
+        <!-- Auto scroll toggle -->
+        <button
+          type="button"
+          class="autoscroll-toggle-btn"
+          :class="{ active: autoScrollEnabled }"
+          :title="autoScrollEnabled ? 'Auto scroll: Enabled (click to disable)' : 'Auto scroll: Disabled (click to enable)'"
+          @click="autoScrollEnabled = !autoScrollEnabled"
+        >
+          <span class="toggle-track">
+            <span class="toggle-thumb"></span>
+          </span>
+          <span class="toggle-text">Auto scroll</span>
+        </button>
+
         <button
           class="btn btn-outline btn-sm"
           :disabled="chunks.length === 0"
@@ -29,7 +43,7 @@
     </div>
 
     <!-- Subtitle Groups Content -->
-    <div class="groups-scroll-area">
+    <div class="groups-scroll-area" ref="scrollContainerRef">
       <div v-if="chunks.length === 0" class="no-chunks-placeholder">
         <Layers :size="40" class="placeholder-icon" />
         <p>No subtitle groups available</p>
@@ -44,6 +58,7 @@
           :project-id="projectId"
           :expanded="isChunkExpanded(chunk.chunk_index)"
           @toggle-expand="toggleChunk(chunk.chunk_index)"
+          @play-chunk-at-time="onPlayChunkAtTime"
         />
       </template>
     </div>
@@ -51,28 +66,32 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import { Search, Layers } from 'lucide-vue-next'
 import type { ChunkMeta } from '../types'
 import SubtitleGroup from './SubtitleGroup.vue'
+import { useVideoPlayer } from '../composables/useVideoPlayer'
 
 const props = defineProps<{
   chunks: ChunkMeta[]
   projectId: string
 }>()
 
-const searchQuery = ref('')
-const expandedMap = ref<Record<number, boolean>>({})
+const { currentTime, isPlaying } = useVideoPlayer()
 
+const searchQuery = ref('')
+const autoScrollEnabled = ref(true)
+const expandedMap = ref<Record<number, boolean>>({})
+const scrollContainerRef = ref<HTMLElement | null>(null)
+let scrollRafId: number | null = null
+
+// When project changes or opens, collapse all groups
 watch(() => props.projectId, () => {
   expandedMap.value = {}
 })
 
 function isChunkExpanded(chunkIndex: number): boolean {
-  if (expandedMap.value[chunkIndex] !== undefined) {
-    return expandedMap.value[chunkIndex]
-  }
-  return true
+  return !!expandedMap.value[chunkIndex]
 }
 
 function toggleChunk(chunkIndex: number) {
@@ -92,7 +111,7 @@ const filteredChunks = computed(() => {
 
 const allExpanded = computed(() => {
   const targetList = filteredChunks.value.length > 0 ? filteredChunks.value : props.chunks
-  if (!targetList || targetList.length === 0) return true
+  if (!targetList || targetList.length === 0) return false
   return targetList.some(chunk => isChunkExpanded(chunk.chunk_index))
 })
 
@@ -103,6 +122,185 @@ function toggleAllExpanded() {
     expandedMap.value[chunk.chunk_index] = targetState
   }
 }
+
+// Current playing chunk index based on timeline time
+const currentPlayingChunkIndex = computed(() => {
+  if (!props.chunks || props.chunks.length === 0) return -1
+  const time = currentTime.value
+  const found = props.chunks.find((c, idx) => {
+    if (idx === props.chunks.length - 1) {
+      return time >= c.start_time && (time <= c.end_time || time <= c.end_time + 0.05)
+    }
+    return time >= c.start_time && time < c.end_time
+  })
+  return found ? found.chunk_index : -1
+})
+
+// Current active subtitle entry ID within the current chunk
+const activeEntryId = computed<number | null>(() => {
+  if (currentPlayingChunkIndex.value === -1 || !props.chunks) return null
+  const chunk = props.chunks.find(c => c.chunk_index === currentPlayingChunkIndex.value)
+  if (!chunk || !chunk.entries) return null
+  const relTimeMs = (currentTime.value - chunk.start_time) * 1000
+  const active = chunk.entries.find(e => relTimeMs >= e.start_ms && relTimeMs <= e.end_ms)
+  return active ? active.id : null
+})
+
+// Unique key for the selected entry across the whole project
+const activeEntryKey = computed(() => {
+  if (currentPlayingChunkIndex.value === -1 || activeEntryId.value === null) return null
+  return `${currentPlayingChunkIndex.value}_${activeEntryId.value}`
+})
+
+// If moved from one srt group to next group while playing:
+// auto collapse previous srt group and expand next group where playing timeline reached it
+watch(currentPlayingChunkIndex, (newChunkIdx, oldChunkIdx) => {
+  if (newChunkIdx === -1) return
+
+  if (isPlaying.value) {
+    if (oldChunkIdx !== undefined && oldChunkIdx !== -1 && oldChunkIdx !== newChunkIdx) {
+      expandedMap.value[oldChunkIdx] = false
+    }
+    expandedMap.value[newChunkIdx] = true
+
+    if (autoScrollEnabled.value) {
+      nextTick(() => {
+        if (!autoScrollEnabled.value) return
+        if (activeEntryId.value !== null) {
+          scrollToActiveEntry()
+        } else {
+          scrollToGroup(newChunkIdx)
+        }
+      })
+    }
+  }
+})
+
+// When video playback starts, expand the group at current timeline position
+watch(isPlaying, (playing) => {
+  if (playing && currentPlayingChunkIndex.value !== -1) {
+    expandedMap.value[currentPlayingChunkIndex.value] = true
+    if (autoScrollEnabled.value) {
+      nextTick(() => {
+        if (!autoScrollEnabled.value) return
+        if (activeEntryId.value !== null) {
+          scrollToActiveEntry()
+        } else {
+          scrollToGroup(currentPlayingChunkIndex.value)
+        }
+      })
+    }
+  }
+})
+
+// When selected srt entry changed from one to another: autoscroll to center if enabled
+watch(activeEntryKey, (newKey, oldKey) => {
+  if (newKey && newKey !== oldKey && autoScrollEnabled.value) {
+    scrollToActiveEntry()
+  }
+})
+
+// Catch-up scroll when auto scroll is re-enabled by the user
+watch(autoScrollEnabled, (enabled) => {
+  if (enabled && activeEntryId.value !== null) {
+    scrollToActiveEntry()
+  }
+})
+
+function onPlayChunkAtTime(chunkIndex: number) {
+  for (const key of Object.keys(expandedMap.value)) {
+    if (Number(key) !== chunkIndex) {
+      expandedMap.value[Number(key)] = false
+    }
+  }
+  expandedMap.value[chunkIndex] = true
+  if (autoScrollEnabled.value) {
+    nextTick(() => {
+      if (autoScrollEnabled.value) {
+        scrollToGroup(chunkIndex)
+      }
+    })
+  }
+}
+
+// Autoscroll the active SRT entry to the vertical center of the scroll container
+async function scrollToActiveEntry(retryCount = 0) {
+  if (!autoScrollEnabled.value) return
+
+  if (scrollRafId !== null) {
+    cancelAnimationFrame(scrollRafId)
+    scrollRafId = null
+  }
+
+  await nextTick()
+  if (!autoScrollEnabled.value) return
+
+  scrollRafId = requestAnimationFrame(() => {
+    scrollRafId = null
+    if (!autoScrollEnabled.value) return
+    const container = scrollContainerRef.value
+    if (!container) return
+
+    const activeRow = container.querySelector('.srt-row.is-active') as HTMLElement | null
+    if (activeRow && activeRow.offsetHeight > 0) {
+      const containerRect = container.getBoundingClientRect()
+      const rowRect = activeRow.getBoundingClientRect()
+      const currentScrollTop = container.scrollTop
+      const rowRelativeTop = rowRect.top - containerRect.top
+      const targetScrollTop = currentScrollTop + rowRelativeTop - (containerRect.height / 2) + (rowRect.height / 2)
+
+      if (Math.abs(currentScrollTop - targetScrollTop) > 4) {
+        container.scrollTo({
+          top: Math.max(0, targetScrollTop),
+          behavior: 'smooth'
+        })
+      }
+    } else if (retryCount < 4 && autoScrollEnabled.value) {
+      // Retry in case DOM layout is recalculating after group expansion
+      setTimeout(() => {
+        if (autoScrollEnabled.value) {
+          scrollToActiveEntry(retryCount + 1)
+        }
+      }, 40)
+    }
+  })
+}
+
+// Scroll a specific group into view if no entry is active yet
+async function scrollToGroup(chunkIndex: number) {
+  if (!autoScrollEnabled.value) return
+
+  await nextTick()
+  if (!autoScrollEnabled.value) return
+
+  requestAnimationFrame(() => {
+    if (!autoScrollEnabled.value) return
+    const container = scrollContainerRef.value
+    if (!container) return
+    const groupEl = container.querySelector(`[data-chunk-index="${chunkIndex}"]`) as HTMLElement | null
+    if (groupEl) {
+      const containerRect = container.getBoundingClientRect()
+      const groupRect = groupEl.getBoundingClientRect()
+      const currentScrollTop = container.scrollTop
+      const groupRelativeTop = groupRect.top - containerRect.top
+      const targetScrollTop = currentScrollTop + groupRelativeTop - 16
+
+      if (Math.abs(currentScrollTop - targetScrollTop) > 4) {
+        container.scrollTo({
+          top: Math.max(0, targetScrollTop),
+          behavior: 'smooth'
+        })
+      }
+    }
+  })
+}
+
+onUnmounted(() => {
+  if (scrollRafId !== null) {
+    cancelAnimationFrame(scrollRafId)
+    scrollRafId = null
+  }
+})
 </script>
 
 <style scoped lang="scss">
@@ -178,6 +376,71 @@ function toggleAllExpanded() {
         width: 200px;
         border-color: var(--primary);
       }
+    }
+  }
+
+  .autoscroll-toggle-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 8px;
+    background: rgba(28, 29, 33, 0.7);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    user-select: none;
+    font-size: 11px;
+    color: var(--text-muted);
+    outline: none;
+    transition: all 0.15s ease;
+
+    &:hover {
+      background: rgba(37, 39, 44, 0.9);
+      border-color: #3f424a;
+      color: var(--text-main);
+    }
+
+    &.active {
+      border-color: rgba(59, 130, 246, 0.45);
+      background: rgba(59, 130, 246, 0.08);
+      color: #93c5fd;
+
+      .toggle-track {
+        background: var(--primary);
+        box-shadow: 0 0 6px var(--primary-glow);
+
+        .toggle-thumb {
+          transform: translateX(11px);
+          background: #ffffff;
+        }
+      }
+    }
+
+    .toggle-track {
+      width: 24px;
+      height: 13px;
+      background: #373a40;
+      border-radius: 7px;
+      position: relative;
+      transition: background 0.2s ease, box-shadow 0.2s ease;
+      flex-shrink: 0;
+
+      .toggle-thumb {
+        width: 9px;
+        height: 9px;
+        background: #9ca3af;
+        border-radius: 50%;
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), background 0.2s ease;
+      }
+    }
+
+    .toggle-text {
+      font-size: 11px;
+      font-weight: 500;
+      white-space: nowrap;
     }
   }
 

@@ -1,7 +1,18 @@
 <template>
-  <div class="subtitle-group" :class="{ 'is-expanded': isExpanded }">
+  <div
+    class="subtitle-group"
+    :class="{
+      'is-expanded': isExpanded,
+      'is-current-group': isChunkCurrent
+    }"
+    :data-chunk-index="chunk.chunk_index"
+  >
     <!-- Group Header -->
-    <div class="group-header" @click="toggleExpanded">
+    <div
+      class="group-header"
+      :class="{ 'is-current-header': isChunkCurrent }"
+      @click="toggleExpanded"
+    >
       <div class="header-left">
         <ChevronRight :size="18" class="chevron" :class="{ rotated: isExpanded }" />
         <div class="title-block">
@@ -9,6 +20,15 @@
           <span class="time-range">{{ formatTime(chunk.start_time) }} - {{ formatTime(chunk.end_time) }}</span>
           <span class="entries-badge">{{ entries.length }} entries</span>
           <span v-if="chunk.has_dubbed_audio" class="dubbed-badge">Dubbed</span>
+          <!-- Active Time Indicator on SRT Group -->
+          <span
+            v-if="isChunkCurrent"
+            class="current-indicator-badge"
+            :class="{ 'is-playing': isPlaying }"
+          >
+            <span class="pulse-dot"></span>
+            <span>{{ isPlaying ? 'Playing' : 'Active' }}</span>
+          </span>
         </div>
       </div>
 
@@ -142,9 +162,9 @@ const {
   generateChunkAudio,
   regenerateEntryAudio
 } = useProject()
-const { currentTime, formatTime, seekTo, togglePlay, play, videoRef } = useVideoPlayer()
+const { currentTime, isPlaying, formatTime, seekTo, togglePlay, play, videoRef } = useVideoPlayer()
 
-const localExpanded = ref(props.initiallyExpanded !== false)
+const localExpanded = ref(props.initiallyExpanded === true)
 
 const isExpanded = computed(() => {
   if (props.expanded !== undefined) {
@@ -178,7 +198,7 @@ watch(() => props.chunk.entries, (newEntries) => {
 }, { deep: true })
 
 const isChunkCurrent = computed(() => {
-  return currentTime.value >= props.chunk.start_time && currentTime.value < props.chunk.end_time
+  return currentTime.value >= props.chunk.start_time && (currentTime.value < props.chunk.end_time || currentTime.value <= props.chunk.end_time + 0.05)
 })
 
 const activeEntryId = computed<number | null>(() => {
@@ -198,6 +218,7 @@ function playChunk() {
   if (videoRef.value && videoRef.value.paused) {
     play()
   }
+  emit('play-chunk-at-time', props.chunk.chunk_index)
 }
 
 const saveStatus = ref<'idle' | 'saving' | 'saved'>('idle')
@@ -380,10 +401,28 @@ function msToSrt(ms: number): string {
   border-radius: var(--radius-md);
   margin-bottom: 12px;
   overflow: hidden;
-  transition: border-color 0.15s;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 
   &.is-expanded {
     border-color: #3f424a;
+  }
+
+  &.is-current-group {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.4), 0 4px 16px var(--primary-glow);
+
+    .group-header {
+      background: rgba(59, 130, 246, 0.1);
+
+      &:hover {
+        background: rgba(59, 130, 246, 0.16);
+      }
+    }
+
+    .group-title {
+      color: var(--accent);
+      font-weight: 700;
+    }
   }
 }
 
@@ -396,9 +435,65 @@ function msToSrt(ms: number): string {
   cursor: pointer;
   user-select: none;
   gap: 12px;
+  transition: background 0.15s ease;
 
   &:hover {
     background: rgba(37, 39, 44, 0.7);
+  }
+
+  &.is-current-header {
+    border-left: 3px solid var(--primary);
+    padding-left: 11px;
+  }
+}
+
+.current-indicator-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+  border: 1px solid rgba(59, 130, 246, 0.4);
+
+  .pulse-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #38bdf8;
+    box-shadow: 0 0 6px #38bdf8;
+  }
+
+  &.is-playing {
+    background: rgba(56, 189, 248, 0.2);
+    color: #bae6fd;
+    border-color: rgba(56, 189, 248, 0.5);
+
+    .pulse-dot {
+      background: #38bdf8;
+      animation: pulse-glow 1.4s ease-in-out infinite;
+    }
+  }
+}
+
+@keyframes pulse-glow {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.7;
+    box-shadow: 0 0 2px #38bdf8;
+  }
+  50% {
+    transform: scale(1.2);
+    opacity: 1;
+    box-shadow: 0 0 8px #38bdf8;
+  }
+  100% {
+    transform: scale(0.9);
+    opacity: 0.7;
+    box-shadow: 0 0 2px #38bdf8;
   }
 }
 
