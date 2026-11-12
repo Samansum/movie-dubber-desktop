@@ -547,9 +547,22 @@ def format_srt(entries: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+# Session set of temporarily exhausted keys (429 / quota limit)
+_EXHAUSTED_API_KEYS: set[str] = set()
+
+def get_exhausted_api_keys() -> set[str]:
+    """Returns a copy of currently exhausted API keys."""
+    return set(_EXHAUSTED_API_KEYS)
+
+def clear_exhausted_api_keys():
+    """Clears the exhausted API keys set."""
+    _EXHAUSTED_API_KEYS.clear()
+
+
 def transcribe_and_translate_chunk(
     audio_path: str,
-    api_key: str,
+    api_key: Optional[str] = None,
+    api_keys: Optional[List[str]] = None,
     target_language: str = "kh",
     model_name: str = "gemini-2.5-flash",
     default_voice: str = "Male",
@@ -557,70 +570,122 @@ def transcribe_and_translate_chunk(
 ) -> List[Dict[str, Any]]:
     """
     Transcribes audio chunk and translates directly to target language SRT in one Gemini call,
-    following the generate_and_translate_srt algorithm with 503 retry and model fallback.
+    following the generate_and_translate_srt algorithm with 503 retry, model fallback,
+    and automatic API key rotation on rate limits (429 / quota exceeded).
     """
-    if not api_key:
+    raw_keys: List[str] = []
+    if api_keys:
+        raw_keys.extend([k.strip() for k in api_keys if k and k.strip()])
+    if api_key and api_key.strip():
+        k_single = api_key.strip()
+        if k_single not in raw_keys:
+            raw_keys.append(k_single)
+
+    if not raw_keys:
         raise ValueError("Gemini API key is required. Please set it in Settings.")
 
-    client = genai.Client(api_key=api_key)
+    # Order keys: unexhausted first, then exhausted (in case quota reset)
+    unexhausted = [k for k in raw_keys if k not in _EXHAUSTED_API_KEYS]
+    exhausted = [k for k in raw_keys if k in _EXHAUSTED_API_KEYS]
+    if not unexhausted:
+        # All keys were previously marked exhausted; clear and retry all
+        _EXHAUSTED_API_KEYS.clear()
+        keys_to_try = list(raw_keys)
+    else:
+        keys_to_try = unexhausted + exhausted
+
     lang_code = normalize_language_code(target_language)
     prompt = get_translation_prompt(lang_code)
+    models_to_try = [model_name] + [m for m in MODELS if m != model_name]
 
-    print(f"[UPLOAD] Uploading {audio_path} to Gemini...")
-    audio_file = client.files.upload(file=audio_path)
+    last_error: Optional[Exception] = None
 
-    try:
-        # Build list of models to try: preferred model first, then remaining models
-        models_to_try = [model_name] + [m for m in MODELS if m != model_name]
-        response = None
-        last_error = None
+    for i, current_key in enumerate(keys_to_try):
+        client = None
+        audio_file = None
+        masked_key = (current_key[:6] + "..." + current_key[-4:]) if len(current_key) > 10 else "***"
+        print(f"[API_KEY] Using Gemini API key #{i + 1}/{len(keys_to_try)} ({masked_key})")
 
-        print("[TRANSCRIBE] Transcribing + Translating with Gemini...")
-        for j, model in enumerate(models_to_try):
-            for attempt in range(1, MAX_503_RETRIES + 1):
-                try:
-                    print(f"[MODEL] Trying model: {model} (attempt {attempt}/{MAX_503_RETRIES})...")
-                    response = client.models.generate_content(
-                        model=model,
-                        contents=[audio_file, prompt]
-                    )
-                    print(f"[OK] Model {model} succeeded.")
-                    break
-                except Exception as model_err:
-                    last_error = model_err
-                    if _is_503_error(model_err):
-                        if attempt < MAX_503_RETRIES:
-                            print(f"[WARN] Model {model} is overloaded (503). Retrying in {RETRY_DELAY_SEC}s... ({attempt}/{MAX_503_RETRIES})")
-                            time.sleep(RETRY_DELAY_SEC)
-                        else:
-                            print(f"[WARN] Model {model} overloaded after {MAX_503_RETRIES} attempts.")
-                            break
-                    else:
-                        # Non-503 error - if 429 or other, raise or break
-                        print(f"[WARN] Error with model {model}: {model_err}")
-                        break
-
-            if response is not None and response.text:
-                break
-
-        if response is None or not response.text:
-            raise RuntimeError(f"Failed to generate subtitle from Gemini: {last_error}")
-
-        # Clean, normalize and fix SRT
-        clean_text = clean_srt_output(response.text)
-
-        # Save to file if output path is requested
-        if output_srt_path:
-            os.makedirs(os.path.dirname(output_srt_path), exist_ok=True)
-            with open(output_srt_path, "w", encoding="utf-8") as f:
-                f.write(clean_text)
-            print(f"[SAVE] Clean SRT saved to {output_srt_path}")
-
-        entries = parse_srt(clean_text, default_voice=default_voice)
-        return entries
-
-    finally:
         try:
-            client.files.delete(name=audio_file.name)
+            client = genai.Client(api_key=current_key)
+            print(f"[UPLOAD] Uploading {audio_path} to Gemini...")
+            audio_file = client.files.upload(file=audio_path)
+            print(f"[OK] Upload done: {audio_file.name}")
+
+            response = None
+            print("[TRANSCRIBE] Transcribing + Translating with Gemini...")
+            for j, model in enumerate(models_to_try):
+                for attempt in range(1, MAX_503_RETRIES + 1):
+                    try:
+                        print(f"[MODEL] Trying model: {model} (attempt {attempt}/{MAX_503_RETRIES})...")
+                        response = client.models.generate_content(
+                            model=model,
+                            contents=[audio_file, prompt]
+                        )
+                        print(f"[OK] Model {model} succeeded.")
+                        break  # Success - exit retry loop
+                    except Exception as model_err:
+                        last_error = model_err
+                        if _is_503_error(model_err):
+                            if attempt < MAX_503_RETRIES:
+                                print(f"[WARN] Model {model} is overloaded (503). Retrying in {RETRY_DELAY_SEC}s... ({attempt}/{MAX_503_RETRIES})")
+                                time.sleep(RETRY_DELAY_SEC)
+                            else:
+                                print(
+                                    f"[WARN] Model {model} still overloaded after {MAX_503_RETRIES} attempts. "
+                                    + (f"Switching to next model..." if j + 1 < len(models_to_try) else "No more models to try.")
+                                )
+                                if j + 1 >= len(models_to_try):
+                                    raise RuntimeError("All models overloaded (503)") from model_err
+                                break  # Break attempt loop, try next model
+                        else:
+                            # Non-503 error (e.g. 429 rate limit or invalid key) - propagate to key failover
+                            raise model_err
+
+                if response is not None and response.text:
+                    break  # Model succeeded, exit model loop
+
+            if response is None or not response.text:
+                raise RuntimeError(f"No response text received from Gemini models: {last_error}")
+
+            # Succeeded with this key! Remove it from exhausted set if it was there
+            _EXHAUSTED_API_KEYS.discard(current_key)
+
+            # Clean, normalize and fix SRT
+            clean_text = clean_srt_output(response.text)
+
+            # Save to file if output path is requested
+            if output_srt_path:
+                os.makedirs(os.path.dirname(output_srt_path), exist_ok=True)
+                with open(output_srt_path, "w", encoding="utf-8") as f:
+                    f.write(clean_text)
+                print(f"[SAVE] Clean SRT saved to {output_srt_path}")
+
+            entries = parse_srt(clean_text, default_voice=default_voice)
+            return entries
+
         except Exception as e:
-            print(f"Error cleaning up uploaded Gemini file: {e}")
+            last_error = e
+            print(f"[WARN] API key #{i + 1} ({masked_key}) failed: {e}")
+
+            if _is_429_error(e):
+                print(f"[RATE_LIMIT] API key #{i + 1} hit rate limit (429 / quota exceeded). Rotating to next key...")
+                _EXHAUSTED_API_KEYS.add(current_key)
+            else:
+                _EXHAUSTED_API_KEYS.add(current_key)
+
+            remaining_keys = len(keys_to_try) - (i + 1)
+            if remaining_keys <= 0:
+                print("[ERROR] All Gemini API keys exhausted or failed.")
+                raise RuntimeError(f"All Gemini API keys exhausted. Last error: {e}") from e
+
+            print(f"[ROTATE] Rotating to next API key ({remaining_keys} remaining)...")
+
+        finally:
+            if client is not None and audio_file is not None:
+                try:
+                    client.files.delete(name=audio_file.name)
+                except Exception as del_err:
+                    print(f"[CLEANUP] Note: Could not delete temporary Gemini file: {del_err}")
+
+    raise RuntimeError(f"Failed to transcribe and translate audio: {last_error}")

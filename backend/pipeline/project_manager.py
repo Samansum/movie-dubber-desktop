@@ -237,6 +237,7 @@ class ProjectManager:
         entries = transcribe_and_translate_chunk(
             audio_path=str(chunk_path),
             api_key=settings.gemini_api_key,
+            api_keys=settings.gemini_api_keys,
             target_language=settings.target_language,
             model_name=settings.gemini_model,
             default_voice="Male",

@@ -12,25 +12,60 @@
       </div>
 
       <div class="modal-body">
-        <!-- Gemini API Key -->
+        <!-- Gemini API Keys -->
         <div class="form-group">
-          <label class="form-label">
-            Gemini API Key
-            <span class="required">*</span>
-          </label>
-          <div class="input-with-action">
-            <input
-              v-model="settings.gemini_api_key"
-              :type="showApiKey ? 'text' : 'password'"
-              class="input-field"
-              placeholder="AIzaSy..."
-            />
-            <button class="btn btn-icon eye-btn" @click="showApiKey = !showApiKey">
-              <EyeOff v-if="showApiKey" :size="16" />
-              <Eye v-else :size="16" />
+          <div class="form-group-header">
+            <label class="form-label mb-0">
+              Gemini API Keys ({{ apiKeys.length }})
+              <span class="required">*</span>
+            </label>
+            <button
+              type="button"
+              class="btn-add-key"
+              @click="addApiKey"
+              title="Add another Gemini API key for automatic rotation on rate limits"
+            >
+              <Plus :size="13" />
+              <span>Add Key</span>
             </button>
           </div>
-          <span class="form-hint">Used to transcribe audio chunks and translate subtitles.</span>
+
+          <div class="api-keys-list">
+            <div
+              v-for="(_, index) in apiKeys"
+              :key="index"
+              class="api-key-row"
+            >
+              <div class="input-with-action key-input-wrapper">
+                <input
+                  v-model="apiKeys[index]"
+                  :type="showKeyMap[index] ? 'text' : 'password'"
+                  class="input-field font-mono"
+                  :placeholder="`Key #${index + 1} (AIzaSy...)`"
+                />
+                <button
+                  type="button"
+                  class="btn btn-icon eye-btn"
+                  @click="toggleKeyVisibility(index)"
+                  :title="showKeyMap[index] ? 'Hide Key' : 'Show Key'"
+                >
+                  <EyeOff v-if="showKeyMap[index]" :size="15" />
+                  <Eye v-else :size="15" />
+                </button>
+              </div>
+
+              <button
+                v-if="apiKeys.length > 1"
+                type="button"
+                class="btn btn-icon remove-key-btn"
+                @click="removeApiKey(index)"
+                title="Remove this API key"
+              >
+                <Trash2 :size="15" />
+              </button>
+            </div>
+          </div>
+          <span class="form-hint">Add multiple keys to automatically rotate when hitting rate limits (429 / quota exceeded).</span>
         </div>
 
         <!-- Gemini Model Selection -->
@@ -155,15 +190,40 @@ import {
   X,
   Eye,
   EyeOff,
-  Check
+  Check,
+  Plus,
+  Trash2
 } from 'lucide-vue-next'
 import { api } from '../api/client'
 import type { AppSettings } from '../types'
 
 const emit = defineEmits(['close'])
 
-const showApiKey = ref(false)
 const isSaving = ref(false)
+const apiKeys = ref<string[]>([''])
+const showKeyMap = ref<Record<number, boolean>>({})
+
+function addApiKey() {
+  apiKeys.value.push('')
+  showKeyMap.value[apiKeys.value.length - 1] = false
+}
+
+function removeApiKey(index: number) {
+  if (apiKeys.value.length > 1) {
+    apiKeys.value.splice(index, 1)
+    const newMap: Record<number, boolean> = {}
+    apiKeys.value.forEach((_, i) => {
+      newMap[i] = !!showKeyMap.value[i >= index ? i + 1 : i]
+    })
+    showKeyMap.value = newMap
+  } else {
+    apiKeys.value[0] = ''
+  }
+}
+
+function toggleKeyVisibility(index: number) {
+  showKeyMap.value[index] = !showKeyMap.value[index]
+}
 
 interface LanguageOption {
   code: string
@@ -288,6 +348,14 @@ onMounted(async () => {
   try {
     const loaded = await api.getSettings()
     if (loaded) {
+      if (Array.isArray(loaded.gemini_api_keys) && loaded.gemini_api_keys.length > 0) {
+        apiKeys.value = [...loaded.gemini_api_keys]
+      } else if (loaded.gemini_api_key) {
+        apiKeys.value = [loaded.gemini_api_key]
+      } else {
+        apiKeys.value = ['']
+      }
+
       loaded.target_language = normalizeLangCode(loaded.target_language)
       const langMatch = LANGUAGE_OPTIONS.find(l => l.code === loaded.target_language)
       if (langMatch) {
@@ -310,6 +378,9 @@ onMounted(async () => {
 async function save() {
   isSaving.value = true
   try {
+    const validKeys = apiKeys.value.map(k => k.trim()).filter(Boolean)
+    settings.value.gemini_api_keys = validKeys
+    settings.value.gemini_api_key = validKeys.length > 0 ? validKeys[0] : ''
     await api.updateSettings(settings.value)
     emit('close')
   } catch (err: any) {
@@ -382,6 +453,81 @@ async function save() {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
+}
+
+.form-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.mb-0 {
+  margin-bottom: 0 !important;
+}
+
+.btn-add-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: 4px;
+  background: rgba(99, 102, 241, 0.12);
+  color: #818cf8;
+  border: 1px solid rgba(99, 102, 241, 0.3);
+  cursor: pointer;
+  transition: all 0.15s ease;
+
+  &:hover {
+    background: rgba(99, 102, 241, 0.25);
+    border-color: #818cf8;
+    color: #ffffff;
+  }
+}
+
+.api-keys-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 180px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  width: 100%;
+  box-sizing: border-box;
+  padding-right: 2px;
+}
+
+.api-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.key-input-wrapper {
+  flex: 1 1 0px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.remove-key-btn {
+  flex-shrink: 0;
+  color: #ef4444;
+  opacity: 0.75;
+  padding: 6px;
+  border-radius: 4px;
+  transition: all 0.15s ease;
+
+  &:hover {
+    opacity: 1;
+    background: rgba(239, 68, 68, 0.15);
+    color: #f87171;
+  }
 }
 
 .form-label {

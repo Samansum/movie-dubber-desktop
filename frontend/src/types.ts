@@ -53,6 +53,7 @@ export interface ProjectSummary {
 export interface AppSettings {
   base_dir: string
   gemini_api_key: string
+  gemini_api_keys?: string[]
   gemini_model: string
   target_language: string
   male_voice: string
