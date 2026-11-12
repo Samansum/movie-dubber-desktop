@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from backend.config import get_settings, save_settings, AppSettings
 from backend.pipeline.project_manager import ProjectManager
 from backend.pipeline.video_exporter import export_final_video
+from backend.pipeline.tts_engine import is_entry_audio_valid_and_current
 
 pm = ProjectManager()
 
@@ -45,6 +46,7 @@ class RegenerateSubtitleRequest(BaseModel):
 
 class GenerateChunkAudioRequest(BaseModel):
     chunk_index: int
+    force: bool = False
 
 class RegenerateEntryAudioRequest(BaseModel):
     chunk_index: int
@@ -136,7 +138,7 @@ def regenerate_subtitle(project_id: str, data: RegenerateSubtitleRequest) -> Dic
 @post("/api/projects/{project_id:str}/generate-chunk-audio", status_code=200, sync_to_thread=True)
 def generate_chunk_audio(project_id: str, data: GenerateChunkAudioRequest) -> Dict[str, Any]:
     try:
-        path = pm.generate_chunk_audio(project_id, data.chunk_index)
+        path = pm.generate_chunk_audio(project_id, data.chunk_index, force=data.force)
         return {"success": True, "dubbed_audio_path": path}
     except Exception as e:
         print(f"Error generating chunk audio: {e}")
@@ -190,9 +192,20 @@ def export_project(project_id: str, data: ExportRequest) -> Dict[str, Any]:
             idx = ch["chunk_index"]
             dubbed_file = project_dir / "dubbed_chunks" / f"dubbed_chunk_{idx}.wav"
             
-            # If not yet generated, generate now
-            if not dubbed_file.exists() or dubbed_file.stat().st_size == 0:
-                print(f"Generating missing dubbed audio for chunk {idx}...")
+            # Check if dubbed chunk file exists and whether all entries have valid, current audio
+            needs_generation = not dubbed_file.exists() or dubbed_file.stat().st_size == 0
+            if not needs_generation:
+                entries = ch.get("entries", [])
+                for e in entries:
+                    eid = e.get("id")
+                    if eid is not None:
+                        efile = project_dir / "tts" / f"chunk_{idx}_entry_{eid}.mp3"
+                        if not is_entry_audio_valid_and_current(str(efile), e.get("voice_profile", "Male"), e.get("text", "")):
+                            needs_generation = True
+                            break
+
+            if needs_generation:
+                print(f"Generating or completing dubbed audio for chunk {idx}...")
                 pm.generate_chunk_audio(project_id, idx)
                 
             dubbed_paths.append(str(dubbed_file))
@@ -338,4 +351,4 @@ app = Litestar(
 if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", 8765))
-    uvicorn.run("backend.main:app", host="127.0.0.1", port=port, log_level="info")
+    uvicorn.run("backend.main:app", host="127.0.0.1", port=port, log_level="info", reload=True)

@@ -123,11 +123,30 @@ watch(() => props.entry, (newVal) => {
   localVoice.value = detected || newVal.voice_profile || 'Male'
 }, { deep: true })
 
+function srtToMs(srtTime: string): number {
+  if (!srtTime) return 0
+  const normalized = srtTime.trim().replace('.', ',')
+  const parts = normalized.split(':')
+  if (parts.length === 3) {
+    const h = parseInt(parts[0], 10) || 0
+    const m = parseInt(parts[1], 10) || 0
+    const [sStr, msStr] = parts[2].split(',')
+    const s = parseInt(sStr, 10) || 0
+    const ms = parseInt(msStr || '0', 10) || 0
+    return (h * 3600 + m * 60 + s) * 1000 + ms
+  }
+  return 0
+}
+
 function onTimeChange() {
+  const startMs = srtToMs(localStart.value)
+  const endMs = srtToMs(localEnd.value)
   emit('update-entry', {
     ...props.entry,
     start: localStart.value,
-    end: localEnd.value
+    end: localEnd.value,
+    start_ms: startMs,
+    end_ms: endMs
   })
 }
 

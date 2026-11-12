@@ -4,13 +4,13 @@
   "description": "Desktop video dubber with Vue 3, Vite, TS, SCSS and Python sidecar",
   "main": "dist/electron/main.js",
   "scripts": {
-    "dev:vite": "vite",
+    "dev:vite": "node scripts/clean-ports.js && vite",
     "build:electron": "tsc -p electron/tsconfig.json",
-    "dev:electron": "cross-env NODE_ENV=development electron .",
+    "dev:electron": "cross-env NODE_ENV=development node scripts/run-electron.js .",
     "dev": "concurrently -k \"npm run dev:vite\" \"npm run build:electron && npm run dev:electron\"",
     "build:vue": "vue-tsc --noEmit && vite build",
     "build": "npm run build:vue && npm run build:electron",
-    "start": "electron ."
+    "start": "node scripts/run-electron.js ."
   },
   "dependencies": {
     "@lucide/vue": "^1.16.0",

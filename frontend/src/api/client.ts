@@ -82,11 +82,11 @@ export const api = {
     return data.entries
   },
 
-  async generateChunkAudio(projectId: string, chunkIndex: number): Promise<string> {
+  async generateChunkAudio(projectId: string, chunkIndex: number, force: boolean = false): Promise<string> {
     const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/generate-chunk-audio`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chunk_index: chunkIndex })
+      body: JSON.stringify({ chunk_index: chunkIndex, force })
     })
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))

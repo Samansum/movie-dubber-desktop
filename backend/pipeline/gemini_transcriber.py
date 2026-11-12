@@ -494,7 +494,28 @@ def parse_srt(srt_text: str, default_voice: str = "Male") -> List[Dict[str, Any]
         start_ms = srt_time_to_ms(start_str)
         end_ms = srt_time_to_ms(end_str)
 
-        if end_ms <= start_ms:
+        # Guard against MM/SS swapped timestamps from Gemini transcription
+        if ":" in start_str:
+            parts_s = start_str.replace(".", ",").split(":")
+            if len(parts_s) == 3 and int(parts_s[1]) > 0 and int(parts_s[2].split(",")[0]) == 0:
+                h, m = int(parts_s[0]), int(parts_s[1])
+                ms = int(parts_s[2].split(",")[1]) if len(parts_s[2].split(",")) > 1 else 0
+                swapped = (h * 3600 + m) * 1000 + ms
+                if swapped < start_ms:
+                    start_ms = swapped
+                    start_str = ms_to_srt_time(start_ms)
+
+        if ":" in end_str:
+            parts_e = end_str.replace(".", ",").split(":")
+            if len(parts_e) == 3 and int(parts_e[1]) > 0 and int(parts_e[2].split(",")[0]) == 0:
+                h, m = int(parts_e[0]), int(parts_e[1])
+                ms = int(parts_e[2].split(",")[1]) if len(parts_e[2].split(",")) > 1 else 0
+                swapped = (h * 3600 + m) * 1000 + ms
+                if start_ms < swapped:
+                    end_ms = swapped
+                    end_str = ms_to_srt_time(end_ms)
+
+        if end_ms <= start_ms or (end_ms - start_ms) > 15000:
             end_ms = start_ms + MIN_DURATION_MS
             end_str = ms_to_srt_time(end_ms)
 

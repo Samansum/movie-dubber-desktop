@@ -5,7 +5,13 @@ import tempfile
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from pydub import AudioSegment
-from backend.pipeline.tts_engine import generate_tts_audio, generate_batch_tts, get_audio_duration_ms
+from backend.pipeline.tts_engine import (
+    generate_tts_audio,
+    generate_batch_tts,
+    get_audio_duration_ms,
+    is_entry_audio_valid_and_current
+)
+from backend.pipeline.gemini_transcriber import srt_time_to_ms, ms_to_srt_time
 
 MAX_SPEEDUP = 1.75
 
@@ -39,6 +45,127 @@ def adjust_audio_tempo(input_file: str, output_file: str, speed: float) -> str:
     subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, **kwargs)
     return output_file
 
+def _parse_ms(val: Any) -> Optional[int]:
+    if val is None:
+        return None
+    try:
+        return int(round(float(val)))
+    except (ValueError, TypeError):
+        return None
+
+def _get_entry_start_ms(entry: Dict[str, Any]) -> int:
+    ms = _parse_ms(entry.get("start_ms"))
+    if ms is not None and ms >= 0:
+        return ms
+    start_str = entry.get("start")
+    if start_str:
+        return max(0, srt_time_to_ms(str(start_str)))
+    return 0
+
+def _get_entry_end_ms(entry: Dict[str, Any], start_ms: int) -> int:
+    ms = _parse_ms(entry.get("end_ms"))
+    if ms is not None and ms > start_ms:
+        return ms
+    end_str = entry.get("end")
+    if end_str:
+        val = srt_time_to_ms(str(end_str))
+        if val > start_ms:
+            return val
+    return start_ms + 1000
+
+def sanitize_srt_entries(
+    entries: List[Dict[str, Any]],
+    chunk_duration_sec: Optional[float] = None
+) -> List[Dict[str, Any]]:
+    """
+    Sanitizes and repairs SRT entries to fix Gemini transcription anomalies:
+    1. Swapped MM/SS (e.g. 00:42:00,000 when dialogue was at 42 seconds 00:00:42,000).
+    2. Excessive durations (>15s) caused by hallucinated end timestamps.
+    3. Entries that exceed the chunk duration boundary.
+    4. Out-of-order / sandwiched timestamp outliers.
+    """
+    if not entries:
+        return []
+
+    max_chunk_ms = int(round(chunk_duration_sec * 1000)) if chunk_duration_sec else 420000
+    cleaned = []
+
+    for idx, e in enumerate(entries):
+        entry = dict(e)
+        s_ms = _parse_ms(entry.get("start_ms"))
+        if s_ms is None and entry.get("start"):
+            s_ms = srt_time_to_ms(str(entry["start"]))
+        s_ms = s_ms if s_ms is not None and s_ms >= 0 else 0
+
+        e_ms = _parse_ms(entry.get("end_ms"))
+        if e_ms is None and entry.get("end"):
+            e_ms = srt_time_to_ms(str(entry["end"]))
+        e_ms = e_ms if e_ms is not None and e_ms > s_ms else (s_ms + 1500)
+
+        # Check if start timestamp has MM/SS swapped by Gemini (e.g. 00:42:00,000 instead of 00:00:42,000)
+        start_str = str(entry.get("start") or ms_to_srt_time(s_ms))
+        if s_ms > max_chunk_ms and ":" in start_str:
+            parts = start_str.replace(".", ",").split(":")
+            if len(parts) == 3:
+                h, m, rest = parts[0], parts[1], parts[2]
+                s_parts = rest.split(",")
+                s = s_parts[0]
+                ms = s_parts[1] if len(s_parts) > 1 else "000"
+                if int(s) == 0 and int(m) > 0:
+                    swapped_ms = (int(h) * 3600 + int(m)) * 1000 + int(ms)
+                    if swapped_ms < max_chunk_ms:
+                        s_ms = swapped_ms
+
+        # Check if end timestamp has MM/SS swapped or excessive duration (> 15 seconds)
+        end_str = str(entry.get("end") or ms_to_srt_time(e_ms))
+        if (e_ms > max_chunk_ms or (e_ms - s_ms) > 15000) and ":" in end_str:
+            parts = end_str.replace(".", ",").split(":")
+            if len(parts) == 3:
+                h, m, rest = parts[0], parts[1], parts[2]
+                s_parts = rest.split(",")
+                s = s_parts[0]
+                ms = s_parts[1] if len(s_parts) > 1 else "000"
+                if int(s) == 0 and int(m) > 0:
+                    swapped_ms = (int(h) * 3600 + int(m)) * 1000 + int(ms)
+                    if s_ms < swapped_ms <= max_chunk_ms:
+                        e_ms = swapped_ms
+
+        # If end is still <= start or duration exceeds 15 seconds, set sensible duration (1.5s - 2.5s)
+        if e_ms <= s_ms or (e_ms - s_ms) > 15000:
+            e_ms = min(s_ms + 2500, max_chunk_ms)
+
+        entry["start_ms"] = s_ms
+        entry["end_ms"] = e_ms
+        entry["start"] = ms_to_srt_time(s_ms)
+        entry["end"] = ms_to_srt_time(e_ms)
+        cleaned.append(entry)
+
+    # Sort entries by start_ms
+    cleaned.sort(key=lambda x: x["start_ms"])
+
+    # Second pass: fix any remaining sandwiched outliers
+    for i in range(len(cleaned)):
+        cur = cleaned[i]
+        prev_e = cleaned[i - 1] if i > 0 else None
+        next_e = cleaned[i + 1] if i < len(cleaned) - 1 else None
+
+        if prev_e and next_e:
+            if cur["start_ms"] > max_chunk_ms or cur["start_ms"] > next_e["start_ms"]:
+                cur["start_ms"] = prev_e["end_ms"] + 50
+                cur["end_ms"] = min(
+                    cur["start_ms"] + 1500,
+                    next_e["start_ms"] - 50 if next_e["start_ms"] > cur["start_ms"] + 100 else cur["start_ms"] + 1000
+                )
+                cur["start"] = ms_to_srt_time(cur["start_ms"])
+                cur["end"] = ms_to_srt_time(cur["end_ms"])
+        elif cur["start_ms"] >= max_chunk_ms:
+            cur["start_ms"] = max(0, max_chunk_ms - 2000)
+            cur["end_ms"] = max_chunk_ms
+            cur["start"] = ms_to_srt_time(cur["start_ms"])
+            cur["end"] = ms_to_srt_time(cur["end_ms"])
+
+    return cleaned
+
 def build_chunk_dubbed_audio(
     chunk_index: int,
     chunk_duration_sec: float,
@@ -47,15 +174,21 @@ def build_chunk_dubbed_audio(
     output_dubbed_path: str,
     temp_dir: Optional[str] = None,
     male_voice: str = None,
-    female_voice: str = None
+    female_voice: str = None,
+    force_tts: bool = False,
+    max_workers: int = 5
 ) -> str:
     """
-    Creates blank audio of chunk length, then overlays synthesized SRT entries:
-    - Slot = end_ms - start_ms
-    - If slot < audio_length: speed up to fit (up to MAX_SPEEDUP 1.75x).
-    - If slot >= audio_length: keep original speed.
-    - If entry extends past canvas, extends canvas duration.
-    - Overlay on blank audio at start_ms.
+    Creates blank audio matching the exact chunk duration, then overlays synthesized SRT entries:
+    - 1. Sanitizes and repairs SRT timestamps (fixes MM/SS swaps and out-of-bounds times).
+    - 2. Pre-generates all entry audio in parallel using 5 worker threads (with 5 retries each).
+    - 3. Performs a post-batch validation to ensure not a single entry is missed.
+    - 4. Embeds each entry into the canvas at start_ms:
+         - Slot = end_ms - start_ms
+         - If slot < audio_length: speed up to fit (up to MAX_SPEEDUP 1.75x).
+         - If slot >= audio_length: keep original speed.
+         - Overlay on blank audio at start_ms.
+    - 5. Trims/pads canvas to the exact chunk duration so no cumulative audio drift occurs across chunks.
     """
     os.makedirs(tts_dir, exist_ok=True)
     os.makedirs(os.path.dirname(output_dubbed_path), exist_ok=True)
@@ -64,49 +197,54 @@ def build_chunk_dubbed_audio(
         temp_dir = os.path.join(os.path.dirname(output_dubbed_path), "temp")
     os.makedirs(temp_dir, exist_ok=True)
 
-    target_duration_ms = int(round(chunk_duration_sec * 1000))
-    # Create blank canvas audio
-    canvas = AudioSegment.silent(duration=target_duration_ms, frame_rate=44100)
+    # Sanitize and sort entries by start_ms
+    sorted_entries = sanitize_srt_entries(srt_entries, chunk_duration_sec)
 
-    # Sort entries by start_ms
-    sorted_entries = sorted(srt_entries, key=lambda x: x.get("start_ms", 0))
-
-    # Pre-generate missing TTS entries concurrently in a single event loop
+    # Phase 1: Collect tasks for missing or outdated audio files
     missing_tts_tasks = []
-    for entry in sorted_entries:
-        entry_id = entry.get("id", 1)
+    for idx, entry in enumerate(sorted_entries):
+        raw_id = entry.get("id")
+        entry_id = int(raw_id) if raw_id is not None and str(raw_id).isdigit() else (idx + 1)
         text = (entry.get("text") or "").strip()
         if not text:
             continue
+
         entry_tts_path = os.path.join(tts_dir, f"chunk_{chunk_index}_entry_{entry_id}.mp3")
-        if not os.path.exists(entry_tts_path) or os.path.getsize(entry_tts_path) == 0:
+        voice_profile = entry.get("voice_profile", "Male")
+        is_current = is_entry_audio_valid_and_current(entry_tts_path, voice_profile, text)
+
+        if force_tts or not is_current:
+            if os.path.exists(entry_tts_path) and (force_tts or os.path.getsize(entry_tts_path) <= 100):
+                try:
+                    os.remove(entry_tts_path)
+                except Exception:
+                    pass
+
             missing_tts_tasks.append({
                 "text": text,
                 "output_path": entry_tts_path,
-                "voice_profile": entry.get("voice_profile", "Male"),
+                "voice_profile": voice_profile,
                 "custom_male": male_voice,
                 "custom_female": female_voice
             })
 
+    # Phase 2: Parallel TTS generation across 5 threads with 5 retries each
     if missing_tts_tasks:
-        generate_batch_tts(missing_tts_tasks, concurrency=5)
+        print(f"[SRT Group {chunk_index + 1}] Multi-threaded TTS: generating {len(missing_tts_tasks)} entries with {max_workers} threads...")
+        generate_batch_tts(missing_tts_tasks, max_workers=max_workers)
 
-    for entry in sorted_entries:
-        entry_id = entry.get("id", 1)
+    # Phase 3: Post-batch verification check - guarantee every single entry exists and is current
+    for idx, entry in enumerate(sorted_entries):
+        raw_id = entry.get("id")
+        entry_id = int(raw_id) if raw_id is not None and str(raw_id).isdigit() else (idx + 1)
         text = (entry.get("text") or "").strip()
         if not text:
             continue
 
-        start_ms = entry.get("start_ms", 0)
-        end_ms = entry.get("end_ms", start_ms + 1000)
-        slot_ms = max(100, end_ms - start_ms)
-        voice_profile = entry.get("voice_profile", "Male")
-
-        # TTS file for this entry
         entry_tts_path = os.path.join(tts_dir, f"chunk_{chunk_index}_entry_{entry_id}.mp3")
-
-        # Generate TTS if it does not exist
-        if not os.path.exists(entry_tts_path) or os.path.getsize(entry_tts_path) == 0:
+        voice_profile = entry.get("voice_profile", "Male")
+        if not is_entry_audio_valid_and_current(entry_tts_path, voice_profile, text):
+            print(f"[SRT Group {chunk_index + 1}] Recovering missing/outdated TTS for entry {entry_id}...")
             generate_tts_audio(
                 text=text,
                 output_path=entry_tts_path,
@@ -115,16 +253,59 @@ def build_chunk_dubbed_audio(
                 custom_female=female_voice
             )
 
-        # Load entry audio
+    # Phase 4: Create blank canvas matching exact chunk duration
+    target_duration_ms = max(1000, int(round(chunk_duration_sec * 1000)))
+    canvas = AudioSegment.silent(duration=target_duration_ms, frame_rate=44100)
+
+    # Phase 5: Embed every single entry into canvas slot
+    embedded_count = 0
+    for idx, entry in enumerate(sorted_entries):
+        raw_id = entry.get("id")
+        entry_id = int(raw_id) if raw_id is not None and str(raw_id).isdigit() else (idx + 1)
+        text = (entry.get("text") or "").strip()
+        if not text:
+            continue
+
+        start_ms = _get_entry_start_ms(entry)
+        end_ms = _get_entry_end_ms(entry, start_ms)
+        slot_ms = max(100, end_ms - start_ms)
+        voice_profile = entry.get("voice_profile", "Male")
+
+        entry_tts_path = os.path.join(tts_dir, f"chunk_{chunk_index}_entry_{entry_id}.mp3")
+
+        # Double check: ensure TTS file exists and has valid audio
+        if not is_entry_audio_valid_and_current(entry_tts_path, voice_profile, text):
+            print(f"[Embed Safety] Generating missing audio for chunk {chunk_index} entry {entry_id} before embedding...")
+            generate_tts_audio(
+                text=text,
+                output_path=entry_tts_path,
+                voice_profile=voice_profile,
+                custom_male=male_voice,
+                custom_female=female_voice
+            )
+
+        # Load entry audio, with automatic fallback and regeneration if corrupted
         try:
             audio_seg = AudioSegment.from_file(entry_tts_path)
         except Exception as e:
-            print(f"Error loading TTS audio for entry {entry_id}: {e}")
-            continue
+            print(f"[Audio Load] Error loading TTS audio for entry {entry_id} ({entry_tts_path}): {e}. Regenerating...")
+            try:
+                generate_tts_audio(
+                    text=text,
+                    output_path=entry_tts_path,
+                    voice_profile=voice_profile,
+                    custom_male=male_voice,
+                    custom_female=female_voice
+                )
+                audio_seg = AudioSegment.from_file(entry_tts_path)
+            except Exception as e2:
+                print(f"[Audio Error] Unrecoverable audio for entry {entry_id}: {e2}. Using silent slot.")
+                audio_seg = AudioSegment.silent(duration=min(slot_ms, 500), frame_rate=44100)
 
         audio_len_ms = len(audio_seg)
         if audio_len_ms <= 0:
-            continue
+            audio_seg = AudioSegment.silent(duration=min(slot_ms, 500), frame_rate=44100)
+            audio_len_ms = len(audio_seg)
 
         # Speed up if audio length exceeds slot duration
         if slot_ms < audio_len_ms:
@@ -134,20 +315,31 @@ def build_chunk_dubbed_audio(
             adjusted_path = os.path.join(temp_dir, f"adj_chunk_{chunk_index}_entry_{entry_id}.wav")
             try:
                 adjust_audio_tempo(entry_tts_path, adjusted_path, speed_ratio)
-                audio_seg = AudioSegment.from_file(adjusted_path)
+                if os.path.exists(adjusted_path) and os.path.getsize(adjusted_path) > 100:
+                    audio_seg = AudioSegment.from_file(adjusted_path)
             except Exception as e:
                 print(f"Tempo adjustment failed for entry {entry_id}, using original: {e}")
 
-        # Extend canvas if entry audio extends past end of current canvas
-        entry_end = start_ms + len(audio_seg)
+        # Clamp start_ms within target duration bounds
+        pos = max(0, min(start_ms, target_duration_ms - 50))
+
+        # Extend canvas temporarily if audio segment extends past current canvas length
+        entry_end = pos + len(audio_seg)
         if entry_end > len(canvas):
             extension = entry_end - len(canvas)
             canvas = canvas + AudioSegment.silent(duration=extension, frame_rate=44100)
 
         # Overlay entry audio at start_ms
-        canvas = canvas.overlay(audio_seg, position=start_ms)
+        canvas = canvas.overlay(audio_seg, position=pos)
+        embedded_count += 1
+
+    # Phase 6: Ensure canvas duration matches chunk duration exactly so no drift occurs when concatenating chunks
+    if len(canvas) > target_duration_ms:
+        canvas = canvas[:target_duration_ms]
+    elif len(canvas) < target_duration_ms:
+        canvas = canvas + AudioSegment.silent(duration=target_duration_ms - len(canvas), frame_rate=44100)
 
     # Export full chunk dubbed audio
     canvas.export(output_dubbed_path, format="wav")
-    print(f"[OK] Chunk {chunk_index} dubbed audio saved to {output_dubbed_path} ({len(canvas)}ms)")
+    print(f"[OK] Chunk {chunk_index} dubbed audio saved to {output_dubbed_path} ({len(canvas)}ms) with {embedded_count}/{len(sorted_entries)} entries embedded.")
     return output_dubbed_path

@@ -452,10 +452,12 @@ class ProjectManager:
     def generate_chunk_audio(
         self,
         project_id: str,
-        chunk_index: int
+        chunk_index: int,
+        force: bool = False,
+        max_workers: int = 5
     ) -> str:
         """
-        Generates individual SRT entries audio if not exist,
+        Generates individual SRT entries audio with multi-threading (5 threads),
         then combines them into chunk dubbed audio using the speedup/overlay algorithm.
         """
         settings = get_settings()
@@ -491,7 +493,9 @@ class ProjectManager:
             output_dubbed_path=output_dubbed_path,
             temp_dir=str(temp_dir),
             male_voice=settings.male_voice,
-            female_voice=settings.female_voice
+            female_voice=settings.female_voice,
+            force_tts=force,
+            max_workers=max_workers
         )
 
         return output_dubbed_path
@@ -519,4 +523,13 @@ class ProjectManager:
             custom_male=settings.male_voice,
             custom_female=settings.female_voice
         )
+
+        # If chunk dubbed audio already exists, re-align chunk so the newly regenerated audio is embedded immediately
+        dubbed_file = project_dir / "dubbed_chunks" / f"dubbed_chunk_{chunk_index}.wav"
+        if dubbed_file.exists():
+            try:
+                self.generate_chunk_audio(project_id, chunk_index, force=False)
+            except Exception as e:
+                print(f"Warning: Failed to update chunk dubbed audio after regenerating entry {entry_id}: {e}")
+
         return entry_tts_path

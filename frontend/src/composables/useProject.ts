@@ -129,7 +129,6 @@ export function useProject() {
     const chunk = currentProject.value.chunks.find(c => c.chunk_index === chunkIndex)
     if (chunk) chunk.isRegeneratingSub = true
     errorMessage.value = null
-    statusMessage.value = `Transcribing & translating Chunk ${chunkIndex + 1} with Gemini...`
     try {
       const newEntries = await api.regenerateSubtitle(currentProject.value.id, chunkIndex)
       if (chunk) {
@@ -137,7 +136,6 @@ export function useProject() {
         chunk.entries_count = newEntries.length
         chunk.has_srt = true
       }
-      statusMessage.value = ''
     } catch (err: any) {
       errorMessage.value = err.message || 'Failed to regenerate subtitle'
       throw err
@@ -146,19 +144,17 @@ export function useProject() {
     }
   }
 
-  async function generateChunkAudio(chunkIndex: number) {
+  async function generateChunkAudio(chunkIndex: number, force: boolean = false) {
     if (!currentProject.value) return
     const chunk = currentProject.value.chunks.find(c => c.chunk_index === chunkIndex)
     if (chunk) chunk.isGeneratingAudio = true
     errorMessage.value = null
-    statusMessage.value = `Generating TTS & overlaying dubbed audio for Subtitle ${chunkIndex + 1}...`
     try {
-      const dubbedPath = await api.generateChunkAudio(currentProject.value.id, chunkIndex)
+      const dubbedPath = await api.generateChunkAudio(currentProject.value.id, chunkIndex, force)
       if (chunk) {
         chunk.has_dubbed_audio = true
         chunk.dubbed_audio_path = dubbedPath
       }
-      statusMessage.value = ''
       return dubbedPath
     } catch (err: any) {
       errorMessage.value = err.message || 'Failed to generate chunk dubbed audio'

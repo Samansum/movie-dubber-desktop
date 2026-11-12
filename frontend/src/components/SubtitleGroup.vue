@@ -197,10 +197,32 @@ async function onRegenerateSub() {
 }
 
 async function onGenerateAudio() {
+  if (saveTimeout) {
+    clearTimeout(saveTimeout)
+    saveTimeout = null
+  }
+  if (hasUnsavedChanges.value) {
+    try {
+      await saveChunkEntries(props.chunk.chunk_index, entries.value)
+    } finally {
+      hasUnsavedChanges.value = false
+    }
+  }
   await generateChunkAudio(props.chunk.chunk_index)
 }
 
 async function onRegenerateEntryAudio(entry: SrtEntry) {
+  if (saveTimeout) {
+    clearTimeout(saveTimeout)
+    saveTimeout = null
+  }
+  if (hasUnsavedChanges.value) {
+    try {
+      await saveChunkEntries(props.chunk.chunk_index, entries.value)
+    } finally {
+      hasUnsavedChanges.value = false
+    }
+  }
   await regenerateEntryAudio(props.chunk.chunk_index, entry)
 }
 
