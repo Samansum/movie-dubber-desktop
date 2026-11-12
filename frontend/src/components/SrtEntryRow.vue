@@ -14,6 +14,7 @@
         v-model="localStart"
         class="time-input"
         @blur="onTimeBlur"
+        @change="onTimeChange"
         placeholder="00:00:00,000"
       />
     </td>
@@ -25,6 +26,7 @@
         v-model="localEnd"
         class="time-input"
         @blur="onTimeBlur"
+        @change="onTimeChange"
         placeholder="00:00:00,000"
       />
     </td>
@@ -36,6 +38,7 @@
         v-model="localVoice"
         class="voice-select"
         @change="onVoiceChange"
+        @blur="onVoiceBlur"
       >
         <option value="Male">Male</option>
         <option value="Female">Female</option>
@@ -50,6 +53,7 @@
         class="text-input"
         rows="2"
         @blur="onTextBlur"
+        @change="onTextChange"
         placeholder="Enter translated subtitle text..."
       ></textarea>
     </td>
@@ -195,6 +199,10 @@ function onTimeBlur() {
   }, true)
 }
 
+function onTimeChange() {
+  onTimeBlur()
+}
+
 function onVoiceChange() {
   const tag = localVoice.value === 'Female' ? '[F]' : '[M]'
   let updatedText = localText.value || ''
@@ -212,6 +220,10 @@ function onVoiceChange() {
   }, true)
 }
 
+function onVoiceBlur() {
+  onVoiceChange()
+}
+
 function onTextBlur() {
   const detected = detectGenderFromText(localText.value)
   if (detected && detected !== localVoice.value) {
@@ -222,6 +234,10 @@ function onTextBlur() {
     text: localText.value,
     voice_profile: localVoice.value
   }, true)
+}
+
+function onTextChange() {
+  onTextBlur()
 }
 
 function previewAudio() {
@@ -250,7 +266,7 @@ function previewAudio() {
   }
 
   &.is-active {
-    background: rgba(99, 102, 241, 0.08);
+    background: rgba(59, 130, 246, 0.08);
   }
 
   td {
@@ -289,7 +305,7 @@ function previewAudio() {
 
   .time-input {
     width: 100%;
-    background: rgba(15, 23, 42, 0.8);
+    background: rgba(20, 21, 24, 0.8);
     border: 1px solid var(--border-color);
     border-radius: var(--radius-sm);
     padding: 5px 6px;
@@ -333,7 +349,7 @@ function previewAudio() {
 .col-text {
   .text-input {
     width: 100%;
-    background: rgba(15, 23, 42, 0.5);
+    background: rgba(20, 21, 24, 0.6);
     border: 1px solid var(--border-color);
     border-radius: var(--radius-sm);
     padding: 6px 8px;
@@ -346,7 +362,7 @@ function previewAudio() {
 
     &:focus {
       border-color: var(--primary);
-      background: rgba(15, 23, 42, 0.8);
+      background: rgba(20, 21, 24, 0.9);
     }
   }
 }

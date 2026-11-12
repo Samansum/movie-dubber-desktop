@@ -383,7 +383,7 @@ function msToSrt(ms: number): string {
   transition: border-color 0.15s;
 
   &.is-expanded {
-    border-color: #475569;
+    border-color: #3f424a;
   }
 }
 
@@ -392,13 +392,13 @@ function msToSrt(ms: number): string {
   align-items: center;
   justify-content: space-between;
   padding: 10px 14px;
-  background: rgba(30, 41, 59, 0.4);
+  background: rgba(28, 29, 33, 0.5);
   cursor: pointer;
   user-select: none;
   gap: 12px;
 
   &:hover {
-    background: rgba(30, 41, 59, 0.7);
+    background: rgba(37, 39, 44, 0.7);
   }
 }
 
@@ -432,7 +432,7 @@ function msToSrt(ms: number): string {
       font-family: var(--font-mono);
       font-size: 11px;
       color: var(--text-muted);
-      background: rgba(15, 23, 42, 0.6);
+      background: rgba(20, 21, 24, 0.7);
       padding: 2px 8px;
       border-radius: 4px;
       border: 1px solid var(--border-color);
@@ -476,11 +476,11 @@ function msToSrt(ms: number): string {
   }
 
   .gen-audio-btn {
-    border-color: rgba(99, 102, 241, 0.3);
-    color: #a5b4fc;
+    border-color: rgba(59, 130, 246, 0.35);
+    color: #93c5fd;
 
     &:hover:not(:disabled) {
-      background: rgba(99, 102, 241, 0.15);
+      background: rgba(59, 130, 246, 0.15);
       border-color: var(--primary);
     }
   }
@@ -521,7 +521,7 @@ function msToSrt(ms: number): string {
   border-collapse: collapse;
 
   thead {
-    background: rgba(15, 23, 42, 0.9);
+    background: rgba(20, 21, 24, 0.95);
     border-bottom: 1px solid var(--border-color);
 
     th {
@@ -541,7 +541,7 @@ function msToSrt(ms: number): string {
   align-items: center;
   justify-content: space-between;
   padding: 8px 12px;
-  background: rgba(15, 23, 42, 0.4);
+  background: rgba(20, 21, 24, 0.5);
   border-top: 1px solid var(--border-light);
 
   .btn-sm {

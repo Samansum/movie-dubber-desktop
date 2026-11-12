@@ -1,18 +1,18 @@
 :root {
-  --bg-main: #090d16;
-  --bg-surface: #0f172a;
-  --bg-card: #1e293b;
-  --bg-card-hover: #26334d;
-  --border-color: #334155;
-  --border-light: rgba(255, 255, 255, 0.08);
+  --bg-main: #0c0d0e;
+  --bg-surface: #141518;
+  --bg-card: #1c1d21;
+  --bg-card-hover: #25272c;
+  --border-color: #2b2d33;
+  --border-light: rgba(255, 255, 255, 0.06);
 
-  --text-main: #f8fafc;
-  --text-muted: #94a3b8;
-  --text-dim: #64748b;
+  --text-main: #f3f4f6;
+  --text-muted: #9ca3af;
+  --text-dim: #6b7280;
 
-  --primary: #6366f1;
-  --primary-hover: #4f46e5;
-  --primary-glow: rgba(99, 102, 241, 0.2);
+  --primary: #3b82f6;
+  --primary-hover: #2563eb;
+  --primary-glow: rgba(59, 130, 246, 0.25);
 
   --accent: #38bdf8;
   --accent-glow: rgba(56, 189, 248, 0.2);
@@ -63,7 +63,7 @@ input, textarea, select, button {
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #475569;
+  background: #3f424a;
 }
 
 /* Common Utility Classes */
@@ -102,7 +102,7 @@ input, textarea, select, button {
 
     &:hover:not(:disabled) {
       background: var(--bg-card-hover);
-      border-color: #475569;
+      border-color: #3f424a;
     }
   }
 
@@ -143,7 +143,7 @@ input, textarea, select, button {
 }
 
 .input-field {
-  background: rgba(15, 23, 42, 0.6);
+  background: rgba(20, 21, 24, 0.8);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
   padding: 6px 10px;

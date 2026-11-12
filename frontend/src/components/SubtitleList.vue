@@ -121,7 +121,7 @@ function toggleAllExpanded() {
   align-items: center;
   justify-content: space-between;
   padding: 10px 14px;
-  background: rgba(15, 23, 42, 0.95);
+  background: rgba(20, 21, 24, 0.95);
   border-bottom: 1px solid var(--border-color);
   gap: 12px;
   flex-shrink: 0;
@@ -138,8 +138,8 @@ function toggleAllExpanded() {
   }
 
   .count-badge {
-    background: rgba(99, 102, 241, 0.15);
-    color: #a5b4fc;
+    background: rgba(59, 130, 246, 0.15);
+    color: #93c5fd;
     font-size: 11px;
     padding: 1px 7px;
     border-radius: 10px;
@@ -164,7 +164,7 @@ function toggleAllExpanded() {
     }
 
     .search-input {
-      background: rgba(30, 41, 59, 0.6);
+      background: rgba(28, 29, 33, 0.7);
       border: 1px solid var(--border-color);
       border-radius: var(--radius-sm);
       padding: 5px 8px 5px 28px;

@@ -121,7 +121,7 @@ async function createWindow() {
     height: 900,
     minWidth: 1080,
     minHeight: 700,
-    backgroundColor: '#0f172a',
+    backgroundColor: '#0c0d0e',
     title: 'Video Dubber',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

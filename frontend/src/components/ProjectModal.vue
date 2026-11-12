@@ -161,7 +161,7 @@ async function onDelete(projectId: string) {
   align-items: center;
   justify-content: space-between;
   padding: 12px 18px;
-  background: linear-gradient(90deg, rgba(99, 102, 241, 0.12) 0%, rgba(56, 189, 248, 0.08) 100%);
+  background: linear-gradient(90deg, rgba(59, 130, 246, 0.14) 0%, rgba(56, 189, 248, 0.08) 100%);
   border-bottom: 1px solid var(--border-color);
 
   .banner-text {
@@ -171,7 +171,7 @@ async function onDelete(projectId: string) {
 
     strong {
       font-size: 13px;
-      color: #e0e7ff;
+      color: #dbeafe;
     }
 
     span {
@@ -246,13 +246,13 @@ async function onDelete(projectId: string) {
   transition: all 0.15s;
 
   &:hover {
-    border-color: #475569;
+    border-color: #3f424a;
     background: var(--bg-card-hover);
   }
 
   &.active {
     border-color: var(--primary);
-    background: rgba(99, 102, 241, 0.08);
+    background: rgba(59, 130, 246, 0.08);
   }
 }
 
@@ -281,8 +281,8 @@ async function onDelete(projectId: string) {
       font-size: 10px;
       padding: 1px 6px;
       border-radius: 4px;
-      background: rgba(99, 102, 241, 0.2);
-      color: #a5b4fc;
+      background: rgba(59, 130, 246, 0.2);
+      color: #93c5fd;
       white-space: nowrap;
     }
   }
@@ -294,7 +294,7 @@ async function onDelete(projectId: string) {
     font-size: 11px;
 
     .meta-tag {
-      background: rgba(15, 23, 42, 0.6);
+      background: rgba(20, 21, 24, 0.7);
       padding: 1px 6px;
       border-radius: 4px;
       color: var(--text-dim);
@@ -329,7 +329,7 @@ async function onDelete(projectId: string) {
   justify-content: space-between;
   padding: 12px 18px;
   border-top: 1px solid var(--border-color);
-  background: rgba(15, 23, 42, 0.4);
+  background: rgba(20, 21, 24, 0.5);
 
   .folder-hint {
     font-size: 11px;

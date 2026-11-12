@@ -283,7 +283,7 @@ async function onFileSelected(e: Event) {
   align-items: center;
   gap: 10px;
   padding: 8px 18px;
-  background: rgba(15, 23, 42, 0.95);
+  background: rgba(20, 21, 24, 0.95);
   border: 1px solid var(--primary);
   border-radius: 24px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
@@ -296,7 +296,7 @@ async function onFileSelected(e: Event) {
   .status-text {
     font-size: 13px;
     font-weight: 500;
-    color: #e2e8f0;
+    color: #e5e7eb;
   }
 }
 

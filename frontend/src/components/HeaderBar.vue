@@ -102,7 +102,7 @@ onMounted(async () => {
     width: 32px;
     height: 32px;
     border-radius: var(--radius-sm);
-    background: linear-gradient(135deg, var(--primary) 0%, #a855f7 100%);
+    background: linear-gradient(135deg, #2563eb 0%, #38bdf8 100%);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -150,7 +150,7 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 8px;
-  background: rgba(30, 41, 59, 0.6);
+  background: rgba(28, 29, 33, 0.7);
   border: 1px solid var(--border-color);
   padding: 4px 12px;
   border-radius: 20px;
@@ -171,8 +171,8 @@ onMounted(async () => {
   }
 
   .project-chunks {
-    background: rgba(99, 102, 241, 0.15);
-    color: #a5b4fc;
+    background: rgba(59, 130, 246, 0.15);
+    color: #93c5fd;
     padding: 1px 7px;
     border-radius: 10px;
     font-size: 11px;

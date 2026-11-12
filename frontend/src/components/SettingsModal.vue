@@ -474,15 +474,15 @@ async function save() {
   font-size: 11px;
   font-weight: 500;
   border-radius: 4px;
-  background: rgba(99, 102, 241, 0.12);
-  color: #818cf8;
-  border: 1px solid rgba(99, 102, 241, 0.3);
+  background: rgba(59, 130, 246, 0.12);
+  color: #60a5fa;
+  border: 1px solid rgba(59, 130, 246, 0.3);
   cursor: pointer;
   transition: all 0.15s ease;
 
   &:hover {
-    background: rgba(99, 102, 241, 0.25);
-    border-color: #818cf8;
+    background: rgba(59, 130, 246, 0.25);
+    border-color: #60a5fa;
     color: #ffffff;
   }
 }
@@ -584,8 +584,8 @@ async function save() {
   white-space: nowrap;
 
   option, optgroup {
-    background: #0f172a;
-    color: #f8fafc;
+    background: #141518;
+    color: #f3f4f6;
     padding: 8px;
     max-width: 100%;
   }
@@ -608,6 +608,6 @@ async function save() {
   gap: 10px;
   padding: 14px 20px;
   border-top: 1px solid var(--border-color);
-  background: rgba(15, 23, 42, 0.4);
+  background: rgba(20, 21, 24, 0.5);
 }
 </style>

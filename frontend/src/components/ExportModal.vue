@@ -253,7 +253,7 @@ async function openExportFolder() {
 
     .value {
       font-weight: 600;
-      color: #cbd5e1;
+      color: #e5e7eb;
 
       &.ok {
         color: var(--success);
@@ -264,7 +264,7 @@ async function openExportFolder() {
 
 .summary-note {
   font-size: 11px;
-  color: #a5b4fc;
+  color: #93c5fd;
 }
 
 .form-group {
@@ -332,8 +332,8 @@ async function openExportFolder() {
   align-items: center;
   gap: 14px;
   padding: 14px;
-  background: rgba(99, 102, 241, 0.1);
-  border: 1px solid rgba(99, 102, 241, 0.3);
+  background: rgba(59, 130, 246, 0.1);
+  border: 1px solid rgba(59, 130, 246, 0.3);
   border-radius: var(--radius-sm);
 
   .progress-icon {
@@ -347,7 +347,7 @@ async function openExportFolder() {
 
     strong {
       font-size: 13px;
-      color: #e0e7ff;
+      color: #dbeafe;
     }
 
     span {
@@ -417,6 +417,6 @@ async function openExportFolder() {
   gap: 10px;
   padding: 12px 18px;
   border-top: 1px solid var(--border-color);
-  background: rgba(15, 23, 42, 0.4);
+  background: rgba(20, 21, 24, 0.5);
 }
 </style>

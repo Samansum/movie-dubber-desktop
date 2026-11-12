@@ -567,7 +567,7 @@ onUnmounted(() => {
     width: 64px;
     height: 64px;
     border-radius: 50%;
-    background: rgba(99, 102, 241, 0.85);
+    background: rgba(59, 130, 246, 0.85);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -591,7 +591,7 @@ onUnmounted(() => {
 }
 
 .controls-bar {
-  background: rgba(15, 23, 42, 0.95);
+  background: rgba(20, 21, 24, 0.95);
   border-top: 1px solid var(--border-color);
   padding: 8px 14px;
   display: flex;
@@ -610,7 +610,7 @@ onUnmounted(() => {
     position: relative;
     width: 100%;
     height: 5px;
-    background: #334155;
+    background: #2b2d33;
     border-radius: 3px;
     overflow: hidden;
     transition: height 0.15s;
@@ -688,7 +688,7 @@ onUnmounted(() => {
     align-items: center;
     gap: 6px;
     padding: 4px 10px;
-    background: rgba(30, 41, 59, 0.8);
+    background: rgba(28, 29, 33, 0.8);
     border: 1px solid var(--border-color);
     border-radius: var(--radius-sm);
     font-size: 12px;
@@ -738,10 +738,10 @@ onUnmounted(() => {
     }
 
     &.dubbed {
-      border-color: rgba(99, 102, 241, 0.4);
+      border-color: rgba(59, 130, 246, 0.4);
       .state-pill {
-        background: rgba(99, 102, 241, 0.2);
-        color: #c7d2fe;
+        background: rgba(59, 130, 246, 0.2);
+        color: #bfdbfe;
       }
       &.muted {
         border-color: var(--border-color);
