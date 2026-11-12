@@ -203,7 +203,10 @@ async function onGenerateAudio() {
   }
   if (hasUnsavedChanges.value) {
     try {
-      await saveChunkEntries(props.chunk.chunk_index, entries.value)
+      const saved = await saveChunkEntries(props.chunk.chunk_index, entries.value)
+      if (saved) {
+        entries.value = [...saved]
+      }
     } finally {
       hasUnsavedChanges.value = false
     }
@@ -218,7 +221,10 @@ async function onRegenerateEntryAudio(entry: SrtEntry) {
   }
   if (hasUnsavedChanges.value) {
     try {
-      await saveChunkEntries(props.chunk.chunk_index, entries.value)
+      const saved = await saveChunkEntries(props.chunk.chunk_index, entries.value)
+      if (saved) {
+        entries.value = [...saved]
+      }
     } finally {
       hasUnsavedChanges.value = false
     }
@@ -227,6 +233,37 @@ async function onRegenerateEntryAudio(entry: SrtEntry) {
 }
 
 function onUpdateEntry(idx: number, updated: SrtEntry) {
+  const prev = entries.value[idx - 1]
+  const next = entries.value[idx + 1]
+
+  let s_ms = updated.start_ms !== undefined ? updated.start_ms : 0
+  let e_ms = updated.end_ms !== undefined ? updated.end_ms : (s_ms + 1500)
+
+  // 1. If start time of a entry is smaller than endtime of previous entry update the start time to end time of previous entry.
+  if (prev && prev.end_ms !== undefined && s_ms < prev.end_ms) {
+    s_ms = prev.end_ms
+  }
+
+  // 2. If start time of entry is bigger than start time of next entry set the start time to same as end time of its previous entry.
+  if (next && next.start_ms !== undefined && s_ms > next.start_ms) {
+    s_ms = (prev && prev.end_ms !== undefined) ? prev.end_ms : 0
+  }
+
+  // 3. If end time of a entry is smaller than its start time use next entry start time as end time.
+  if (e_ms < s_ms) {
+    e_ms = (next && next.start_ms !== undefined) ? next.start_ms : (s_ms + 1000)
+  }
+
+  // 4. If end time of entry is bigger than start time of next entry cap it to start time of next entry.
+  if (next && next.start_ms !== undefined && e_ms > next.start_ms) {
+    e_ms = next.start_ms
+  }
+
+  updated.start_ms = s_ms
+  updated.end_ms = e_ms
+  updated.start = msToSrt(s_ms)
+  updated.end = msToSrt(e_ms)
+
   entries.value[idx] = updated
   triggerAutoSave()
 }
@@ -278,7 +315,10 @@ function triggerAutoSave() {
   if (saveTimeout) clearTimeout(saveTimeout)
   saveTimeout = setTimeout(async () => {
     try {
-      await saveChunkEntries(props.chunk.chunk_index, entries.value)
+      const saved = await saveChunkEntries(props.chunk.chunk_index, entries.value)
+      if (saved) {
+        entries.value = [...saved]
+      }
     } finally {
       hasUnsavedChanges.value = false
     }

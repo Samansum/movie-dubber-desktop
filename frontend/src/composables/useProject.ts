@@ -111,13 +111,15 @@ export function useProject() {
   async function saveChunkEntries(chunkIndex: number, entries: SrtEntry[]) {
     if (!currentProject.value) return
     try {
-      await api.saveChunkEntries(currentProject.value.id, chunkIndex, entries)
+      const res = await api.saveChunkEntries(currentProject.value.id, chunkIndex, entries)
+      const updatedEntries = res?.entries || entries
       const chunk = currentProject.value.chunks.find(c => c.chunk_index === chunkIndex)
       if (chunk) {
-        chunk.entries = [...entries]
-        chunk.entries_count = entries.length
+        chunk.entries = [...updatedEntries]
+        chunk.entries_count = updatedEntries.length
         chunk.has_srt = true
       }
+      return updatedEntries
     } catch (err: any) {
       errorMessage.value = err.message || 'Failed to save entries'
       throw err

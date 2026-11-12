@@ -540,13 +540,104 @@ def parse_srt(srt_text: str, default_voice: str = "Male") -> List[Dict[str, Any]
     return entries
 
 
+def _parse_ms(val: Any) -> Optional[int]:
+    if val is None:
+        return None
+    try:
+        return int(round(float(val)))
+    except (ValueError, TypeError):
+        return None
+
+
+def fix_srt_entry_timestamps(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Validates and fixes SRT entry timestamps according to sequential constraints:
+    1. If start time of an entry is smaller than end time of previous entry,
+       update the start time to end time of previous entry.
+    2. If start time of entry is bigger than start time of next entry,
+       set the start time to same as end time of its previous entry.
+    3. If end time of an entry is smaller than its start time,
+       use next entry start time as end time.
+    4. If end time of entry is bigger than start time of next entry,
+       cap it to start time of next entry.
+    """
+    if not entries:
+        return []
+
+    fixed = [dict(e) for e in entries]
+
+    # Pre-parse and normalize start_ms and end_ms
+    for entry in fixed:
+        s_ms = _parse_ms(entry.get("start_ms"))
+        if s_ms is None and entry.get("start"):
+            s_ms = srt_time_to_ms(str(entry["start"]))
+        entry["start_ms"] = max(0, s_ms if s_ms is not None else 0)
+
+        e_ms = _parse_ms(entry.get("end_ms"))
+        if e_ms is None and entry.get("end"):
+            e_ms = srt_time_to_ms(str(entry["end"]))
+        entry["end_ms"] = e_ms if e_ms is not None else (entry["start_ms"] + 1500)
+
+    # Apply the 4 rules iteratively until all dependencies converge (up to 5 passes)
+    for _ in range(5):
+        changed = False
+
+        # Phase 1: Fix start times (Rules 1 & 2)
+        for i in range(len(fixed)):
+            prev_entry = fixed[i - 1] if i > 0 else None
+            next_entry = fixed[i + 1] if i < len(fixed) - 1 else None
+            orig_s = fixed[i]["start_ms"]
+
+            # 1. If start time of an entry is smaller than end time of previous entry, update the start time to end time of previous entry.
+            if prev_entry is not None and fixed[i]["start_ms"] < prev_entry["end_ms"]:
+                fixed[i]["start_ms"] = prev_entry["end_ms"]
+
+            # 2. If start time of entry is bigger than start time of next entry, set the start time to same as end time of its previous entry.
+            if next_entry is not None and fixed[i]["start_ms"] > next_entry["start_ms"]:
+                fixed[i]["start_ms"] = prev_entry["end_ms"] if prev_entry is not None else 0
+
+            if fixed[i]["start_ms"] != orig_s:
+                changed = True
+
+        # Phase 2: Fix end times (Rules 3 & 4)
+        for i in range(len(fixed)):
+            next_entry = fixed[i + 1] if i < len(fixed) - 1 else None
+            orig_e = fixed[i]["end_ms"]
+
+            # 3. If end time of an entry is smaller than its start time, use next entry start time as end time.
+            if fixed[i]["end_ms"] < fixed[i]["start_ms"]:
+                if next_entry is not None:
+                    fixed[i]["end_ms"] = next_entry["start_ms"]
+                else:
+                    fixed[i]["end_ms"] = fixed[i]["start_ms"] + 1000
+
+            # 4. If end time of entry is bigger than start time of next entry, cap it to start time of next entry.
+            if next_entry is not None and fixed[i]["end_ms"] > next_entry["start_ms"]:
+                fixed[i]["end_ms"] = next_entry["start_ms"]
+
+            if fixed[i]["end_ms"] != orig_e:
+                changed = True
+
+        if not changed:
+            break
+
+    # Synchronize formatted SRT timestamp strings (HH:MM:SS,mmm)
+    for entry in fixed:
+        entry["start"] = ms_to_srt_time(entry["start_ms"])
+        entry["end"] = ms_to_srt_time(entry["end_ms"])
+
+    return fixed
+
+
 def format_srt(entries: List[Dict[str, Any]]) -> str:
     """
     Formats a list of entries back into valid SRT text.
     Ensures that [M] or [F] tag matches the selected voice_profile.
+    Applies timestamp fixes (Rules 1-4) to guarantee valid SRT timings.
     """
+    fixed_entries = fix_srt_entry_timestamps(entries)
     lines = []
-    for idx, entry in enumerate(entries, start=1):
+    for idx, entry in enumerate(fixed_entries, start=1):
         lines.append(str(idx))
         start = entry.get("start") or ms_to_srt_time(entry.get("start_ms", 0))
         end = entry.get("end") or ms_to_srt_time(entry.get("end_ms", 1000))
@@ -674,6 +765,9 @@ def transcribe_and_translate_chunk(
 
             # Clean, normalize and fix SRT
             clean_text = clean_srt_output(response.text)
+            entries = parse_srt(clean_text, default_voice=default_voice)
+            entries = fix_srt_entry_timestamps(entries)
+            clean_text = format_srt(entries)
 
             # Save to file if output path is requested
             if output_srt_path:
@@ -682,7 +776,6 @@ def transcribe_and_translate_chunk(
                     f.write(clean_text)
                 print(f"[SAVE] Clean SRT saved to {output_srt_path}")
 
-            entries = parse_srt(clean_text, default_voice=default_voice)
             return entries
 
         except Exception as e:

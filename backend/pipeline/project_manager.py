@@ -18,7 +18,8 @@ from backend.pipeline.audio_extractor import (
 from backend.pipeline.gemini_transcriber import (
     parse_srt,
     format_srt,
-    transcribe_and_translate_chunk
+    transcribe_and_translate_chunk,
+    fix_srt_entry_timestamps
 )
 from backend.pipeline.audio_aligner import build_chunk_dubbed_audio
 from backend.pipeline.tts_engine import generate_tts_audio
@@ -395,7 +396,10 @@ class ProjectManager:
         subtitle_num = chunk_index + 1
         srt_file_path = srts_dir / f"subtitle_{subtitle_num}.srt"
 
-        srt_content = format_srt(entries)
+        # Apply sequential timestamp corrections (Rules 1-4)
+        fixed_entries = fix_srt_entry_timestamps(entries)
+
+        srt_content = format_srt(fixed_entries)
         with open(srt_file_path, "w", encoding="utf-8") as f:
             f.write(srt_content)
 
@@ -407,12 +411,12 @@ class ProjectManager:
             data["updated_at"] = datetime.now().isoformat()
             for ch in data.get("chunks", []):
                 if ch.get("chunk_index") == chunk_index:
-                    ch["entries_count"] = len(entries)
+                    ch["entries_count"] = len(fixed_entries)
                     ch["has_srt"] = True
             with open(project_json_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
 
-        return {"success": True, "entries_count": len(entries)}
+        return {"success": True, "entries_count": len(fixed_entries), "entries": fixed_entries}
 
     def regenerate_chunk_subtitle(
         self,

@@ -11,9 +11,13 @@ from backend.pipeline.tts_engine import (
     get_audio_duration_ms,
     is_entry_audio_valid_and_current
 )
-from backend.pipeline.gemini_transcriber import srt_time_to_ms, ms_to_srt_time
+from backend.pipeline.gemini_transcriber import (
+    srt_time_to_ms,
+    ms_to_srt_time,
+    fix_srt_entry_timestamps
+)
 
-MAX_SPEEDUP = 1.75
+MAX_SPEEDUP = 1.4
 
 def adjust_audio_tempo(input_file: str, output_file: str, speed: float) -> str:
     """
@@ -164,6 +168,7 @@ def sanitize_srt_entries(
             cur["start"] = ms_to_srt_time(cur["start_ms"])
             cur["end"] = ms_to_srt_time(cur["end_ms"])
 
+    cleaned = fix_srt_entry_timestamps(cleaned)
     return cleaned
 
 def build_chunk_dubbed_audio(
@@ -187,7 +192,7 @@ def build_chunk_dubbed_audio(
          - Slot = end_ms - start_ms
          - If slot < audio_length: speed up to fit (up to MAX_SPEEDUP 1.75x).
          - If slot >= audio_length: keep original speed.
-         - Overlay on blank audio at start_ms.
+         - Overlay on blank audio at start_ms without cutting off overlapping tails.
     - 5. Trims/pads canvas to the exact chunk duration so no cumulative audio drift occurs across chunks.
     """
     os.makedirs(tts_dir, exist_ok=True)

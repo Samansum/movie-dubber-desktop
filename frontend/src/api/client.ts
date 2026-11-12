@@ -59,13 +59,14 @@ export const api = {
     if (!res.ok) throw new Error('Failed to delete project')
   },
 
-  async saveChunkEntries(projectId: string, chunkIndex: number, entries: SrtEntry[]): Promise<void> {
+  async saveChunkEntries(projectId: string, chunkIndex: number, entries: SrtEntry[]): Promise<{ success: boolean; entries_count: number; entries: SrtEntry[] }> {
     const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/save-entries`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chunk_index: chunkIndex, entries })
     })
     if (!res.ok) throw new Error('Failed to save subtitle entries')
+    return await res.json()
   },
 
   async regenerateSubtitle(projectId: string, chunkIndex: number): Promise<SrtEntry[]> {
