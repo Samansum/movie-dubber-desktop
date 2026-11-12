@@ -26,6 +26,9 @@ function startBackgroundPoll(projectId: string) {
         currentProject.value.background_audio_path = status.background_audio_path
         currentProject.value.is_extracting_background = status.is_extracting_background
         currentProject.value.background_extraction_error = status.error
+        currentProject.value.background_device = status.device
+        currentProject.value.background_device_name = status.device_name
+        currentProject.value.background_vram_gb = status.vram_gb
       }
       if (!status.is_extracting_background) {
         clearInterval(bgPollTimer)
@@ -216,6 +219,9 @@ export function useProject() {
         currentProject.value.background_audio_path = res.background_audio_path
         currentProject.value.is_extracting_background = res.is_extracting_background
         currentProject.value.background_extraction_error = res.error
+        currentProject.value.background_device = res.device
+        currentProject.value.background_device_name = res.device_name
+        currentProject.value.background_vram_gb = res.vram_gb
       }
       if (res.is_extracting_background) {
         startBackgroundPoll(pid)

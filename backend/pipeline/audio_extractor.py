@@ -192,6 +192,22 @@ def get_demucs_device() -> str:
         print(f"[Demucs] CUDA available check passed but tensor execution failed ({e}); falling back to CPU.")
     return "cpu"
 
+def get_demucs_device_info() -> Dict[str, Any]:
+    """
+    Returns detailed info about device being used (device type, GPU model name, VRAM).
+    """
+    device = get_demucs_device()
+    info = {"device": device, "device_name": "CPU", "vram_gb": 0.0}
+    if device == "cuda":
+        try:
+            import torch
+            info["device_name"] = torch.cuda.get_device_name(0)
+            props = torch.cuda.get_device_properties(0)
+            info["vram_gb"] = round(props.total_memory / (1024**3), 1)
+        except Exception:
+            info["device_name"] = "NVIDIA CUDA GPU"
+    return info
+
 def extract_background_audio(
     input_audio_or_video_path: str,
     output_background_wav_path: str,
@@ -222,7 +238,8 @@ def extract_background_audio(
     os.makedirs(demucs_out_dir, exist_ok=True)
 
     try:
-        device = get_demucs_device()
+        dev_info = get_demucs_device_info()
+        device = dev_info["device"]
         env = os.environ.copy()
         env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 
@@ -240,7 +257,10 @@ def extract_background_audio(
 
         cmd.append(clean_wav_input)
 
-        print(f"[Demucs] Executing background extraction on {clean_wav_input} using device '{device}'...")
+        if device == "cuda":
+            print(f"[Demucs] Executing background extraction on GPU '{dev_info['device_name']}' ({dev_info['vram_gb']} GB VRAM)...")
+        else:
+            print(f"[Demucs] Executing background extraction on CPU (multi-core)...")
         with open(demucs_log_path, "w", encoding="utf-8") as log_f:
             res = subprocess.run(cmd, env=env, stdout=log_f, stderr=subprocess.STDOUT, text=True)
 

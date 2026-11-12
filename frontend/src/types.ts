@@ -41,6 +41,9 @@ export interface Project {
   background_audio_path?: string
   is_extracting_background?: boolean
   background_extraction_error?: string | null
+  background_device?: string
+  background_device_name?: string
+  background_vram_gb?: number
 }
 
 export interface BackgroundStatusResponse {
@@ -50,6 +53,9 @@ export interface BackgroundStatusResponse {
   is_extracting_background: boolean
   status: 'idle' | 'running' | 'completed' | 'error'
   error?: string | null
+  device?: string
+  device_name?: string
+  vram_gb?: number
 }
 
 export interface ProjectSummary {

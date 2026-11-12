@@ -12,7 +12,8 @@ from backend.pipeline.audio_extractor import (
     extract_audio,
     chunk_audio_at_silence,
     get_media_duration,
-    extract_background_audio
+    extract_background_audio,
+    get_demucs_device_info
 )
 from backend.pipeline.gemini_transcriber import (
     parse_srt,
@@ -63,13 +64,17 @@ class ProjectManager:
             else:
                 status = "idle"
 
+            dev_info = get_demucs_device_info()
             return {
                 "project_id": project_id,
                 "has_background_audio": has_bg,
                 "background_audio_path": str(bg_path) if has_bg else "",
                 "is_extracting_background": is_running,
                 "status": status,
-                "error": error
+                "error": error,
+                "device": dev_info.get("device"),
+                "device_name": dev_info.get("device_name"),
+                "vram_gb": dev_info.get("vram_gb")
             }
 
     def ensure_background_audio(self, project_id: str, force: bool = False) -> None:
@@ -309,6 +314,9 @@ class ProjectManager:
         project_data["background_audio_path"] = bg_status["background_audio_path"]
         project_data["is_extracting_background"] = bg_status["is_extracting_background"]
         project_data["background_extraction_error"] = bg_status["error"]
+        project_data["background_device"] = bg_status.get("device")
+        project_data["background_device_name"] = bg_status.get("device_name")
+        project_data["background_vram_gb"] = bg_status.get("vram_gb")
 
         # Load subtitles for each chunk
         for chunk in project_data.get("chunks", []):
