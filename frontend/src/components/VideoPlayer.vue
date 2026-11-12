@@ -38,6 +38,15 @@
         @canplay="onAudioCanPlay"
         @loadedmetadata="onAudioLoadedMetadata"
       ></audio>
+
+      <!-- Background Audio Sync Element -->
+      <audio
+        ref="backgroundAudioRef"
+        :src="backgroundAudioUrl"
+        preload="auto"
+        @canplay="onBackgroundAudioCanPlay"
+        @loadedmetadata="onBackgroundAudioLoadedMetadata"
+      ></audio>
     </div>
 
     <!-- Controls Bar -->
@@ -90,14 +99,35 @@
           </div>
         </div>
 
-        <!-- Audio Toggles (Original vs Dubbed) -->
+        <!-- Audio Toggles (Original vs Background vs Dubbed) -->
         <div class="right-controls">
           <!-- Original Audio Toggle -->
-          <div class="audio-toggle" :class="{ muted: isMuteOriginal }" @click="toggleMuteOriginal">
+          <div class="audio-toggle" :class="{ muted: isMuteOriginal }" @click="toggleMuteOriginal" title="Toggle Original Video Audio">
             <VolumeX v-if="isMuteOriginal" :size="16" />
             <Volume2 v-else :size="16" />
             <span>Original</span>
             <span class="state-pill">{{ isMuteOriginal ? 'Muted' : 'Active' }}</span>
+          </div>
+
+          <!-- Background Audio Toggle -->
+          <div
+            class="audio-toggle background"
+            :class="{
+              muted: isMuteBackground || !hasBackgroundAudio,
+              disabled: !hasBackgroundAudio && !isExtractingBackground && !hasBackgroundError,
+              error: hasBackgroundError
+            }"
+            @click="handleBackgroundClick"
+            :title="backgroundTooltip"
+          >
+            <Loader2 v-if="isExtractingBackground" :size="16" class="spin" />
+            <AlertCircle v-else-if="hasBackgroundError" :size="16" class="text-danger" />
+            <VolumeX v-else-if="isMuteBackground || !hasBackgroundAudio" :size="16" />
+            <Volume2 v-else :size="16" />
+            <span>Background</span>
+            <span class="state-pill" :class="{ 'pill-error': hasBackgroundError }">
+              {{ backgroundPillText }}
+            </span>
           </div>
 
           <!-- Dubbed Audio Toggle -->
@@ -138,7 +168,9 @@ import {
   VolumeX,
   Maximize,
   VideoOff,
-  Plus
+  Plus,
+  Loader2,
+  AlertCircle
 } from 'lucide-vue-next'
 import { useProject } from '../composables/useProject'
 import { useVideoPlayer } from '../composables/useVideoPlayer'
@@ -146,20 +178,23 @@ import { api } from '../api/client'
 
 defineEmits(['select-video'])
 
-const { currentProject } = useProject()
+const { currentProject, retryBackgroundExtraction } = useProject()
 const {
   currentTime,
   duration,
   isPlaying,
   isMuteOriginal,
   isMuteDubbed,
+  isMuteBackground,
   videoRef,
   dubbedAudioRef,
+  backgroundAudioRef,
   formatTime,
   togglePlay,
   seekTo,
   toggleMuteOriginal,
-  toggleMuteDubbed
+  toggleMuteDubbed,
+  toggleMuteBackground
 } = useVideoPlayer()
 
 const videoStreamUrl = computed(() => {
@@ -183,6 +218,46 @@ const dubbedAudioUrl = computed(() => {
   if (!currentChunk.value?.dubbed_audio_path) return ''
   return api.getMediaStreamUrl(currentChunk.value.dubbed_audio_path)
 })
+
+const backgroundAudioUrl = computed(() => {
+  if (!currentProject.value?.background_audio_path || !currentProject.value?.has_background_audio) return ''
+  return api.getMediaStreamUrl(currentProject.value.background_audio_path)
+})
+
+const hasBackgroundAudio = computed(() => {
+  return !!currentProject.value?.has_background_audio
+})
+
+const isExtractingBackground = computed(() => {
+  return !!currentProject.value?.is_extracting_background
+})
+
+const hasBackgroundError = computed(() => {
+  return !hasBackgroundAudio.value && !isExtractingBackground.value && !!currentProject.value?.background_extraction_error
+})
+
+const backgroundTooltip = computed(() => {
+  if (isExtractingBackground.value) return 'Extracting background sound with Demucs...'
+  if (hasBackgroundError.value) return `Extraction failed: ${currentProject.value?.background_extraction_error}. Click to retry.`
+  if (!hasBackgroundAudio.value) return 'No background audio available'
+  return isMuteBackground.value ? 'Unmute background sound' : 'Mute background sound'
+})
+
+const backgroundPillText = computed(() => {
+  if (isExtractingBackground.value) return 'Extracting...'
+  if (hasBackgroundError.value) return 'Retry'
+  if (!hasBackgroundAudio.value) return 'No Audio'
+  return isMuteBackground.value ? 'Muted' : 'Active'
+})
+
+function handleBackgroundClick() {
+  if (isExtractingBackground.value) return
+  if (hasBackgroundError.value || (!hasBackgroundAudio.value && currentProject.value)) {
+    retryBackgroundExtraction()
+    return
+  }
+  toggleMuteBackground()
+}
 
 const progressPercent = computed(() => {
   if (duration.value <= 0) return 0
@@ -218,6 +293,35 @@ function syncAndPlayDubbedAudio() {
   }
 }
 
+function syncAndPlayBackgroundAudio() {
+  if (!backgroundAudioRef.value || !hasBackgroundAudio.value) {
+    if (backgroundAudioRef.value && !backgroundAudioRef.value.paused) {
+      backgroundAudioRef.value.pause()
+    }
+    return
+  }
+  if (isMuteBackground.value) {
+    if (!backgroundAudioRef.value.paused) {
+      backgroundAudioRef.value.pause()
+    }
+    return
+  }
+
+  const currentVidTime = videoRef.value?.currentTime ?? currentTime.value
+
+  if (backgroundAudioRef.value.readyState >= 1) {
+    if (Math.abs(backgroundAudioRef.value.currentTime - currentVidTime) > 0.15) {
+      backgroundAudioRef.value.currentTime = currentVidTime
+    }
+  }
+
+  if (videoRef.value && !videoRef.value.paused) {
+    backgroundAudioRef.value.play().catch(() => {})
+  } else {
+    backgroundAudioRef.value.pause()
+  }
+}
+
 function onAudioCanPlay() {
   syncAndPlayDubbedAudio()
 }
@@ -226,18 +330,30 @@ function onAudioLoadedMetadata() {
   syncAndPlayDubbedAudio()
 }
 
+function onBackgroundAudioCanPlay() {
+  syncAndPlayBackgroundAudio()
+}
+
+function onBackgroundAudioLoadedMetadata() {
+  syncAndPlayBackgroundAudio()
+}
+
 function onVideoPlay() {
   isPlaying.value = true
   if (videoRef.value) {
     videoRef.value.muted = isMuteOriginal.value
   }
   syncAndPlayDubbedAudio()
+  syncAndPlayBackgroundAudio()
 }
 
 function onVideoPause() {
   isPlaying.value = false
   if (dubbedAudioRef.value) {
     dubbedAudioRef.value.pause()
+  }
+  if (backgroundAudioRef.value) {
+    backgroundAudioRef.value.pause()
   }
 }
 
@@ -246,6 +362,7 @@ function onVideoSeeked() {
     currentTime.value = videoRef.value.currentTime
   }
   syncAndPlayDubbedAudio()
+  syncAndPlayBackgroundAudio()
 }
 
 function onTimeUpdate() {
@@ -262,6 +379,17 @@ function onTimeUpdate() {
       // If video is playing but audio got paused (e.g. after src change), resume audio
       if (!videoRef.value.paused && dubbedAudioRef.value.paused && dubbedAudioRef.value.readyState >= 2) {
         dubbedAudioRef.value.play().catch(() => {})
+      }
+    }
+
+    // Sync background audio playback position if active
+    if (backgroundAudioRef.value && hasBackgroundAudio.value && !isMuteBackground.value) {
+      if (backgroundAudioRef.value.readyState >= 1 && Math.abs(backgroundAudioRef.value.currentTime - currentTime.value) > 0.25) {
+        backgroundAudioRef.value.currentTime = currentTime.value
+      }
+
+      if (!videoRef.value.paused && backgroundAudioRef.value.paused && backgroundAudioRef.value.readyState >= 2) {
+        backgroundAudioRef.value.play().catch(() => {})
       }
     }
   }
@@ -320,6 +448,34 @@ watch(isMuteDubbed, (muted) => {
       dubbedAudioRef.value.pause()
     } else if (videoRef.value && !videoRef.value.paused && hasCurrentChunkDubbed.value) {
       syncAndPlayDubbedAudio()
+    }
+  }
+})
+
+// Watch background audio URL changes
+watch(backgroundAudioUrl, async (newUrl) => {
+  if (!newUrl) {
+    if (backgroundAudioRef.value) {
+      backgroundAudioRef.value.pause()
+    }
+    return
+  }
+
+  await nextTick()
+  if (backgroundAudioRef.value) {
+    backgroundAudioRef.value.load()
+    syncAndPlayBackgroundAudio()
+  }
+})
+
+// Watch background audio mute state
+watch(isMuteBackground, (muted) => {
+  if (backgroundAudioRef.value) {
+    backgroundAudioRef.value.muted = muted
+    if (muted) {
+      backgroundAudioRef.value.pause()
+    } else if (videoRef.value && !videoRef.value.paused && hasBackgroundAudio.value) {
+      syncAndPlayBackgroundAudio()
     }
   }
 })
@@ -544,6 +700,31 @@ onUnmounted(() => {
       .state-pill {
         background: rgba(239, 68, 68, 0.2);
         color: #fca5a5;
+      }
+    }
+
+    &.background {
+      border-color: rgba(14, 165, 233, 0.4);
+      .state-pill {
+        background: rgba(14, 165, 233, 0.2);
+        color: #7dd3fc;
+      }
+      &.muted {
+        border-color: var(--border-color);
+        .state-pill {
+          background: rgba(239, 68, 68, 0.2);
+          color: #fca5a5;
+        }
+      }
+      &.error {
+        border-color: rgba(239, 68, 68, 0.5);
+        cursor: pointer;
+        opacity: 0.9;
+        .state-pill.pill-error {
+          background: rgba(239, 68, 68, 0.25);
+          color: #f87171;
+          font-weight: 600;
+        }
       }
     }
 

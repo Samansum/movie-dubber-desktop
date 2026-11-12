@@ -1,4 +1,4 @@
-import type { Project, ProjectSummary, AppSettings, SrtEntry } from '../types'
+import type { Project, ProjectSummary, AppSettings, SrtEntry, BackgroundStatusResponse } from '../types'
 
 const BASE_URL = 'http://127.0.0.1:8765'
 
@@ -121,13 +121,35 @@ export const api = {
     return data.audio_path
   },
 
-  async exportProject(projectId: string, outputDir: string, outputFilename?: string): Promise<string> {
+  async getBackgroundStatus(projectId: string): Promise<BackgroundStatusResponse> {
+    const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/background-status`)
+    if (!res.ok) throw new Error('Failed to get background audio status')
+    return res.json()
+  },
+
+  async extractBackground(projectId: string, force: boolean = true): Promise<BackgroundStatusResponse> {
+    const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/extract-background`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force })
+    })
+    if (!res.ok) throw new Error('Failed to extract background sound')
+    return res.json()
+  },
+
+  async exportProject(
+    projectId: string,
+    outputDir: string,
+    outputFilename?: string,
+    includeBackground: boolean = true
+  ): Promise<string> {
     const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/export`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         output_dir: outputDir,
-        output_filename: outputFilename
+        output_filename: outputFilename,
+        include_background: includeBackground
       })
     })
     if (!res.ok) {

@@ -1,8 +1,10 @@
 import os
 import re
+import sys
+import shutil
 import subprocess
 from pathlib import Path
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Tuple, Optional
 
 def get_media_duration(file_path: str) -> float:
     """Uses ffprobe to get precise duration in seconds."""
@@ -172,3 +174,131 @@ def chunk_audio_at_silence(
         })
 
     return chunks_metadata
+
+def get_demucs_device() -> str:
+    """
+    Determines whether Demucs can safely run on CUDA or must fall back to CPU.
+    Validates by attempting a real tensor calculation on cuda:0; if the GPU
+    architecture (e.g. sm_120 Blackwell) has no compiled kernels in the current
+    PyTorch build, it catches RuntimeError/Exception and safely returns 'cpu'.
+    """
+    try:
+        import torch
+        if torch.cuda.is_available():
+            t = torch.zeros(1, device="cuda")
+            _ = t + 1
+            return "cuda"
+    except Exception as e:
+        print(f"[Demucs] CUDA available check passed but tensor execution failed ({e}); falling back to CPU.")
+    return "cpu"
+
+def extract_background_audio(
+    input_audio_or_video_path: str,
+    output_background_wav_path: str,
+    temp_dir: Optional[str] = None
+) -> str:
+    """
+    Extracts background sound (instrumental, effects, ambience without vocals)
+    from video or audio file using Demucs.
+    Returns path to output_background_wav_path.
+    """
+    if os.path.exists(output_background_wav_path) and os.path.getsize(output_background_wav_path) > 0:
+        return output_background_wav_path
+
+    os.makedirs(os.path.dirname(output_background_wav_path), exist_ok=True)
+    temp_dir = temp_dir or os.path.join(os.path.dirname(output_background_wav_path), "temp")
+    os.makedirs(temp_dir, exist_ok=True)
+
+    # 1. Ensure clean PCM WAV input for Demucs
+    clean_wav_input = input_audio_or_video_path
+    cleanup_input_wav = False
+    if not input_audio_or_video_path.lower().endswith(".wav"):
+        clean_wav_input = os.path.join(temp_dir, f"demucs_input_{os.getpid()}.wav")
+        extract_audio(input_audio_or_video_path, clean_wav_input)
+        cleanup_input_wav = True
+
+    demucs_out_dir = os.path.join(temp_dir, f"demucs_out_{os.getpid()}")
+    demucs_log_path = os.path.join(temp_dir, f"demucs_{os.getpid()}.log")
+    os.makedirs(demucs_out_dir, exist_ok=True)
+
+    try:
+        device = get_demucs_device()
+        env = os.environ.copy()
+        env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+
+        cmd = [
+            sys.executable, "-m", "demucs.separate",
+            "-n", "htdemucs",
+            "-d", device,
+            "--two-stems", "vocals",
+            "-o", demucs_out_dir,
+        ]
+        if device == "cpu":
+            # On CPU, disable random equivariant shifts for fast single-pass separation
+            # and utilize multi-core workers
+            cmd.extend(["--shifts", "0", "-j", "4"])
+
+        cmd.append(clean_wav_input)
+
+        print(f"[Demucs] Executing background extraction on {clean_wav_input} using device '{device}'...")
+        with open(demucs_log_path, "w", encoding="utf-8") as log_f:
+            res = subprocess.run(cmd, env=env, stdout=log_f, stderr=subprocess.STDOUT, text=True)
+
+        if res.returncode != 0:
+            error_tail = ""
+            if os.path.exists(demucs_log_path):
+                try:
+                    with open(demucs_log_path, "r", encoding="utf-8", errors="replace") as lf:
+                        lines = lf.readlines()
+                        error_tail = "".join(lines[-25:])
+                except Exception:
+                    pass
+            print(f"[Demucs] Separation failed (code {res.returncode}):\n{error_tail}")
+            raise RuntimeError(f"Demucs separation failed with code {res.returncode}: {error_tail.strip()}")
+
+        # Locate no_vocals.wav inside demucs_out_dir
+        no_vocals_file = None
+        for root, _, files in os.walk(demucs_out_dir):
+            for f in files:
+                if f.lower() == "no_vocals.wav":
+                    no_vocals_file = os.path.join(root, f)
+                    break
+            if no_vocals_file:
+                break
+
+        if not no_vocals_file or not os.path.exists(no_vocals_file):
+            raise FileNotFoundError(f"Demucs failed to produce no_vocals.wav in {demucs_out_dir}")
+
+        # Standardize output as 44.1kHz 16-bit PCM WAV to match dubber pipeline
+        convert_cmd = [
+            "ffmpeg", "-y",
+            "-i", no_vocals_file,
+            "-acodec", "pcm_s16le",
+            "-ar", "44100",
+            "-ac", "2",
+            output_background_wav_path
+        ]
+        subprocess.run(convert_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        print(f"[Demucs] Successfully generated background sound file: {output_background_wav_path}")
+
+        # Clean up log file on success
+        if os.path.exists(demucs_log_path):
+            try:
+                os.remove(demucs_log_path)
+            except Exception:
+                pass
+
+        return output_background_wav_path
+
+    finally:
+        if cleanup_input_wav and os.path.exists(clean_wav_input):
+            try:
+                os.remove(clean_wav_input)
+            except Exception:
+                pass
+        if os.path.exists(demucs_out_dir):
+            try:
+                shutil.rmtree(demucs_out_dir, ignore_errors=True)
+            except Exception:
+                pass
+

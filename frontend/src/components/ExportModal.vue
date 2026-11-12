@@ -24,11 +24,31 @@
               {{ readyChunksCount }} / {{ totalChunksCount }}
             </span>
           </div>
+          <div class="summary-item">
+            <span class="label">Background Sound:</span>
+            <span class="value" :class="{ ok: includeBackground }">
+              {{ includeBackground ? 'Active (Included)' : 'Muted (Excluded)' }}
+            </span>
+          </div>
         </div>
 
         <p class="summary-note" v-if="readyChunksCount < totalChunksCount">
           * Missing dubbed chunk audios will be automatically synthesized and aligned before video muxing.
         </p>
+
+        <!-- Background Audio Inclusion Option -->
+        <div class="form-group checkbox-group">
+          <label class="checkbox-label">
+            <input type="checkbox" v-model="includeBackground" />
+            <span class="checkbox-title">Combine Background Sound</span>
+          </label>
+          <span class="form-hint" v-if="includeBackground">
+            ✓ Background sound will be combined with dubbed audio into the final exported video.
+          </span>
+          <span class="form-hint muted-hint" v-else>
+            ✕ Background is muted: exported video will only include dubbed audio without background sound.
+          </span>
+        </div>
 
         <!-- Output Folder Input -->
         <div class="form-group">
@@ -102,7 +122,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import {
   Download,
   X,
@@ -113,10 +133,12 @@ import {
   ExternalLink
 } from 'lucide-vue-next'
 import { useProject } from '../composables/useProject'
+import { useVideoPlayer } from '../composables/useVideoPlayer'
 
 const emit = defineEmits(['close'])
 
 const { currentProject, exportVideo } = useProject()
+const { isMuteBackground } = useVideoPlayer()
 
 const defaultDir = computed(() => {
   if (currentProject.value?.id) {
@@ -127,9 +149,15 @@ const defaultDir = computed(() => {
 
 const outputDir = ref(defaultDir.value)
 const outputFilename = ref(`${currentProject.value?.name || 'video'}_dubbed.mp4`)
+const includeBackground = ref(!isMuteBackground.value)
 const isExporting = ref(false)
 const exportError = ref<string | null>(null)
 const exportedFilePath = ref<string | null>(null)
+
+// Synchronize video player background mute status when user toggles in export modal
+watch(includeBackground, (included) => {
+  isMuteBackground.value = !included
+})
 
 const totalChunksCount = computed(() => currentProject.value?.chunks.length || 0)
 const readyChunksCount = computed(() => {
@@ -152,7 +180,7 @@ async function startExport() {
   exportedFilePath.value = null
 
   try {
-    const result = await exportVideo(outputDir.value, outputFilename.value)
+    const result = await exportVideo(outputDir.value, outputFilename.value, includeBackground.value)
     if (result) {
       exportedFilePath.value = result
     }
@@ -243,6 +271,45 @@ async function openExportFolder() {
   display: flex;
   flex-direction: column;
   gap: 6px;
+
+  &.checkbox-group {
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 10px 14px;
+    gap: 4px;
+
+    .checkbox-label {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+      user-select: none;
+
+      input[type="checkbox"] {
+        cursor: pointer;
+        width: 16px;
+        height: 16px;
+        accent-color: var(--primary);
+      }
+
+      .checkbox-title {
+        font-size: 13px;
+        font-weight: 500;
+        color: #f1f5f9;
+      }
+    }
+
+    .form-hint {
+      font-size: 11px;
+      color: #34d399;
+      margin-left: 26px;
+
+      &.muted-hint {
+        color: var(--text-dim);
+      }
+    }
+  }
 
   .form-label {
     font-size: 12px;

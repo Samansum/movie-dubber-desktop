@@ -1,18 +1,20 @@
 import os
 import subprocess
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 def export_final_video(
     original_video_path: str,
     chunk_dubbed_paths: List[str],
     output_dir: str,
     output_filename: str,
-    temp_dir: str
+    temp_dir: str,
+    background_audio_path: Optional[str] = None
 ) -> str:
     """
     Concatenates all chunk dubbed audios into one continuous audio track,
-    then combines it with the original video stream into the exported video file.
+    then combines it with the original video stream (and optional background audio)
+    into the exported video file.
     """
     os.makedirs(output_dir, exist_ok=True)
     os.makedirs(temp_dir, exist_ok=True)
@@ -51,19 +53,40 @@ def export_final_video(
 
     final_output_path = os.path.join(output_dir, output_filename)
 
-    # Mux original video stream with new dubbed audio stream
-    # -c:v copy preserves pristine visual quality and executes in seconds
-    mux_cmd = [
-        "ffmpeg", "-y",
-        "-i", original_video_path,
-        "-i", full_dubbed_audio_path,
-        "-map", "0:v:0",
-        "-map", "1:a:0",
-        "-c:v", "copy",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        final_output_path
-    ]
+    # Check if background audio is provided and exists
+    has_bg = background_audio_path and os.path.exists(background_audio_path) and os.path.getsize(background_audio_path) > 0
+
+    if has_bg:
+        print(f"Combining dubbed audio and background audio with video: {background_audio_path}")
+        # Mux original video stream with mixed audio (dubbed speech + background audio)
+        mux_cmd = [
+            "ffmpeg", "-y",
+            "-i", original_video_path,
+            "-i", full_dubbed_audio_path,
+            "-i", background_audio_path,
+            "-filter_complex", "[1:a][2:a]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.98[aout]",
+            "-map", "0:v:0",
+            "-map", "[aout]",
+            "-c:v", "copy",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            final_output_path
+        ]
+    else:
+        print("Exporting video with dubbed audio only (background muted or not available).")
+        # Mux original video stream with new dubbed audio stream only
+        mux_cmd = [
+            "ffmpeg", "-y",
+            "-i", original_video_path,
+            "-i", full_dubbed_audio_path,
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-c:v", "copy",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            final_output_path
+        ]
+
     subprocess.run(mux_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
 
     return final_output_path

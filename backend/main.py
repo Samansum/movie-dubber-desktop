@@ -54,6 +54,10 @@ class RegenerateEntryAudioRequest(BaseModel):
 class ExportRequest(BaseModel):
     output_dir: str
     output_filename: Optional[str] = None
+    include_background: bool = True
+
+class ExtractBackgroundRequest(BaseModel):
+    force: bool = True
 
 @get("/api/health", sync_to_thread=False)
 def health() -> Dict[str, str]:
@@ -152,6 +156,22 @@ def regenerate_entry_audio(project_id: str, data: RegenerateEntryAudioRequest) -
         print(f"Error regenerating entry audio: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+@get("/api/projects/{project_id:str}/background-status", status_code=200, sync_to_thread=True)
+def get_project_background_status(project_id: str) -> Dict[str, Any]:
+    try:
+        return pm.get_background_status(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@post("/api/projects/{project_id:str}/extract-background", status_code=200, sync_to_thread=True)
+def extract_project_background(project_id: str, data: Optional[ExtractBackgroundRequest] = None) -> Dict[str, Any]:
+    try:
+        force = data.force if data is not None else True
+        pm.ensure_background_audio(project_id, force=force)
+        return pm.get_background_status(project_id)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @post("/api/projects/{project_id:str}/export", status_code=200, sync_to_thread=True)
 def export_project(project_id: str, data: ExportRequest) -> Dict[str, Any]:
     try:
@@ -176,13 +196,28 @@ def export_project(project_id: str, data: ExportRequest) -> Dict[str, Any]:
                 
             dubbed_paths.append(str(dubbed_file))
 
+        # Check background audio inclusion
+        bg_audio_path = None
+        if data.include_background:
+            candidate_bg = project_dir / "background_audio.wav"
+            if candidate_bg.exists() and candidate_bg.stat().st_size > 0:
+                bg_audio_path = str(candidate_bg)
+            else:
+                print(f"Background audio requested for export, ensuring extraction with demucs...")
+                try:
+                    bg_audio_path = pm.extract_background_audio_sync(project_id)
+                except Exception as ex:
+                    print(f"Warning: Failed to extract background audio for export: {ex}")
+                    bg_audio_path = None
+
         output_filename = data.output_filename or f"{project.get('name', project_id)}_dubbed.mp4"
         final_video_path = export_final_video(
             original_video_path=original_video,
             chunk_dubbed_paths=dubbed_paths,
             output_dir=data.output_dir,
             output_filename=output_filename,
-            temp_dir=temp_dir
+            temp_dir=temp_dir,
+            background_audio_path=bg_audio_path
         )
 
         return {
@@ -283,6 +318,8 @@ app = Litestar(
         regenerate_subtitle,
         generate_chunk_audio,
         regenerate_entry_audio,
+        get_project_background_status,
+        extract_project_background,
         export_project,
         stream_media,
     ],

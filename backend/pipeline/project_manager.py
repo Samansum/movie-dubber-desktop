@@ -2,6 +2,7 @@ import os
 import re
 import json
 import shutil
+import threading
 from pathlib import Path
 from datetime import datetime
 from typing import List, Dict, Any, Optional
@@ -10,7 +11,8 @@ from backend.config import get_settings
 from backend.pipeline.audio_extractor import (
     extract_audio,
     chunk_audio_at_silence,
-    get_media_duration
+    get_media_duration,
+    extract_background_audio
 )
 from backend.pipeline.gemini_transcriber import (
     parse_srt,
@@ -30,6 +32,151 @@ class ProjectManager:
         self.settings = get_settings()
         self.base_dir = Path(base_dir or self.settings.base_dir)
         self.base_dir.mkdir(parents=True, exist_ok=True)
+        self._bg_threads: Dict[str, threading.Thread] = {}
+        self._bg_status: Dict[str, Dict[str, Any]] = {}
+        self._bg_lock = threading.Lock()
+
+    def is_extracting_background(self, project_id: str) -> bool:
+        """Returns True if a background extraction task is actively running for this project."""
+        with self._bg_lock:
+            thread = self._bg_threads.get(project_id)
+            return thread is not None and thread.is_alive()
+
+    def get_background_status(self, project_id: str) -> Dict[str, Any]:
+        """Returns background extraction status for a project."""
+        project_dir = self.base_dir / project_id
+        bg_path = project_dir / "background_audio.wav"
+        has_bg = bg_path.exists() and bg_path.stat().st_size > 0
+
+        with self._bg_lock:
+            thread = self._bg_threads.get(project_id)
+            is_running = thread is not None and thread.is_alive()
+            st = self._bg_status.get(project_id, {})
+            error = st.get("error")
+
+            if is_running:
+                status = "running"
+            elif has_bg:
+                status = "completed"
+            elif error:
+                status = "error"
+            else:
+                status = "idle"
+
+            return {
+                "project_id": project_id,
+                "has_background_audio": has_bg,
+                "background_audio_path": str(bg_path) if has_bg else "",
+                "is_extracting_background": is_running,
+                "status": status,
+                "error": error
+            }
+
+    def ensure_background_audio(self, project_id: str, force: bool = False) -> None:
+        """
+        Starts extracting background audio from video into background_audio.wav
+        using Demucs if it doesn't already exist and is not already running.
+        Runs asynchronously in a background thread so creating/opening projects is fast.
+        If a previous run failed with an error, it will NOT retry unless force=True.
+        """
+        project_dir = self.base_dir / project_id
+        if not project_dir.exists():
+            return
+
+        bg_path = project_dir / "background_audio.wav"
+        if bg_path.exists() and bg_path.stat().st_size > 0 and not force:
+            return
+
+        with self._bg_lock:
+            active_thread = self._bg_threads.get(project_id)
+            if active_thread and active_thread.is_alive():
+                return
+
+            st = self._bg_status.get(project_id, {})
+            # If extraction previously failed with an error, do not retry automatically to prevent infinite crash loops
+            if st.get("status") == "error" and not force:
+                return
+
+            self._bg_status[project_id] = {"status": "running", "error": None}
+
+            def _worker():
+                try:
+                    print(f"[Demucs] Starting background sound extraction for project '{project_id}'...")
+                    self.extract_background_audio_sync(project_id)
+                    with self._bg_lock:
+                        self._bg_status[project_id] = {"status": "completed", "error": None}
+                    print(f"[Demucs] Finished background sound extraction for project '{project_id}'.")
+                except Exception as e:
+                    err_msg = str(e)
+                    print(f"[Demucs] Error extracting background audio for project '{project_id}': {err_msg}")
+                    with self._bg_lock:
+                        self._bg_status[project_id] = {"status": "error", "error": err_msg}
+                finally:
+                    with self._bg_lock:
+                        self._bg_threads.pop(project_id, None)
+
+            thread = threading.Thread(target=_worker, name=f"demucs-bg-{project_id}", daemon=True)
+            self._bg_threads[project_id] = thread
+            thread.start()
+
+    def extract_background_audio_sync(self, project_id: str) -> str:
+        """
+        Synchronously extracts background audio using Demucs, or waits
+        for the currently running background thread to finish.
+        """
+        project_dir = self.base_dir / project_id
+        bg_path = project_dir / "background_audio.wav"
+        if bg_path.exists() and bg_path.stat().st_size > 0:
+            return str(bg_path)
+
+        with self._bg_lock:
+            active_thread = self._bg_threads.get(project_id)
+
+        # If a worker thread is running, wait for it
+        if active_thread and active_thread.is_alive() and active_thread != threading.current_thread():
+            active_thread.join()
+            if bg_path.exists() and bg_path.stat().st_size > 0:
+                return str(bg_path)
+            with self._bg_lock:
+                st = self._bg_status.get(project_id, {})
+                if st.get("error"):
+                    raise RuntimeError(st.get("error"))
+
+        project_json_path = project_dir / "project.json"
+        video_path = ""
+        if project_json_path.exists():
+            try:
+                with open(project_json_path, "r", encoding="utf-8") as f:
+                    pdata = json.load(f)
+                    video_path = pdata.get("original_video_path", "")
+            except Exception:
+                pass
+
+        extracted_audio = project_dir / "extracted_audio.wav"
+        input_source = str(extracted_audio) if (extracted_audio.exists() and extracted_audio.stat().st_size > 0) else video_path
+        if not input_source or not os.path.exists(input_source):
+            raise FileNotFoundError(f"No audio/video source found to extract background sound for {project_id}")
+
+        extract_background_audio(
+            input_audio_or_video_path=input_source,
+            output_background_wav_path=str(bg_path),
+            temp_dir=str(project_dir / "temp")
+        )
+
+        # Update project.json
+        if project_json_path.exists():
+            try:
+                with open(project_json_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                data["has_background_audio"] = True
+                data["background_audio_path"] = str(bg_path)
+                data["updated_at"] = datetime.now().isoformat()
+                with open(project_json_path, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2)
+            except Exception as e:
+                print(f"Error updating project.json after background extraction: {e}")
+
+        return str(bg_path)
 
     def list_projects(self) -> List[Dict[str, Any]]:
         """Lists all existing projects in base_dir."""
@@ -44,6 +191,8 @@ class ProjectManager:
                     try:
                         with open(project_json_path, "r", encoding="utf-8") as f:
                             data = json.load(f)
+                            bg_file = item / "background_audio.wav"
+                            has_bg = bg_file.exists() and bg_file.stat().st_size > 0
                             projects.append({
                                 "id": item.name,
                                 "name": data.get("name", item.name),
@@ -51,6 +200,7 @@ class ProjectManager:
                                 "original_video_path": data.get("original_video_path", ""),
                                 "video_duration": data.get("video_duration", 0.0),
                                 "total_chunks": data.get("total_chunks", 0),
+                                "has_background_audio": has_bg,
                                 "created_at": data.get("created_at", ""),
                                 "updated_at": data.get("updated_at", "")
                             })
@@ -123,12 +273,17 @@ class ProjectManager:
             "created_at": now_str,
             "updated_at": now_str,
             "total_chunks": len(chunks_meta),
-            "chunks": chunks_meta
+            "chunks": chunks_meta,
+            "has_background_audio": False,
+            "background_audio_path": ""
         }
 
         # Save project.json
         with open(project_dir / "project.json", "w", encoding="utf-8") as f:
             json.dump(project_data, f, indent=2)
+
+        # Extract background sound from video into audio file if not exists, using demucs
+        self.ensure_background_audio(sanitized_name)
 
         return self.get_project(sanitized_name)
 
@@ -140,11 +295,20 @@ class ProjectManager:
         if not project_json_path.exists():
             raise FileNotFoundError(f"Project {project_id} not found.")
 
+        # Ensure background sound is extracted using demucs if not exists and not in error
+        self.ensure_background_audio(project_id, force=False)
+
         with open(project_json_path, "r", encoding="utf-8") as f:
             project_data = json.load(f)
 
         srts_dir = project_dir / "srts"
         dubbed_dir = project_dir / "dubbed_chunks"
+
+        bg_status = self.get_background_status(project_id)
+        project_data["has_background_audio"] = bg_status["has_background_audio"]
+        project_data["background_audio_path"] = bg_status["background_audio_path"]
+        project_data["is_extracting_background"] = bg_status["is_extracting_background"]
+        project_data["background_extraction_error"] = bg_status["error"]
 
         # Load subtitles for each chunk
         for chunk in project_data.get("chunks", []):

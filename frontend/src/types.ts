@@ -37,6 +37,19 @@ export interface Project {
   created_at: string
   updated_at: string
   chunks: ChunkMeta[]
+  has_background_audio?: boolean
+  background_audio_path?: string
+  is_extracting_background?: boolean
+  background_extraction_error?: string | null
+}
+
+export interface BackgroundStatusResponse {
+  project_id: string
+  has_background_audio: boolean
+  background_audio_path: string
+  is_extracting_background: boolean
+  status: 'idle' | 'running' | 'completed' | 'error'
+  error?: string | null
 }
 
 export interface ProjectSummary {
@@ -46,6 +59,7 @@ export interface ProjectSummary {
   original_video_path: string
   video_duration: number
   total_chunks: number
+  has_background_audio?: boolean
   created_at: string
   updated_at: string
 }

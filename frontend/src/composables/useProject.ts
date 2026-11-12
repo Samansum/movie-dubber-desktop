@@ -9,6 +9,35 @@ const statusMessage = ref<string>('')
 const errorMessage = ref<string | null>(null)
 const activeChunkIndex = ref<number>(0)
 
+let bgPollTimer: any = null
+
+function startBackgroundPoll(projectId: string) {
+  if (bgPollTimer) clearInterval(bgPollTimer)
+  bgPollTimer = setInterval(async () => {
+    if (!currentProject.value || currentProject.value.id !== projectId) {
+      clearInterval(bgPollTimer)
+      bgPollTimer = null
+      return
+    }
+    try {
+      const status = await api.getBackgroundStatus(projectId)
+      if (currentProject.value && currentProject.value.id === projectId) {
+        currentProject.value.has_background_audio = status.has_background_audio
+        currentProject.value.background_audio_path = status.background_audio_path
+        currentProject.value.is_extracting_background = status.is_extracting_background
+        currentProject.value.background_extraction_error = status.error
+      }
+      if (!status.is_extracting_background) {
+        clearInterval(bgPollTimer)
+        bgPollTimer = null
+      }
+    } catch {
+      clearInterval(bgPollTimer)
+      bgPollTimer = null
+    }
+  }, 2500)
+}
+
 export function useProject() {
   async function refreshProjectList() {
     try {
@@ -27,6 +56,9 @@ export function useProject() {
       currentProject.value = proj
       activeChunkIndex.value = 0
       statusMessage.value = ''
+      if (proj.is_extracting_background) {
+        startBackgroundPoll(proj.id)
+      }
     } catch (err: any) {
       errorMessage.value = err.message || 'Failed to open project'
       throw err
@@ -45,6 +77,9 @@ export function useProject() {
       activeChunkIndex.value = 0
       await refreshProjectList()
       statusMessage.value = ''
+      if (proj.is_extracting_background) {
+        startBackgroundPoll(proj.id)
+      }
       return proj
     } catch (err: any) {
       errorMessage.value = err.message || 'Failed to create project'
@@ -147,13 +182,18 @@ export function useProject() {
     }
   }
 
-  async function exportVideo(outputDir: string, outputFilename?: string) {
+  async function exportVideo(outputDir: string, outputFilename?: string, includeBackground: boolean = true) {
     if (!currentProject.value) return
     isLoading.value = true
     statusMessage.value = 'Rendering dubbed chunks and muxing into final video...'
     errorMessage.value = null
     try {
-      const exportedFile = await api.exportProject(currentProject.value.id, outputDir, outputFilename)
+      const exportedFile = await api.exportProject(
+        currentProject.value.id,
+        outputDir,
+        outputFilename,
+        includeBackground
+      )
       statusMessage.value = ''
       return exportedFile
     } catch (err: any) {
@@ -161,6 +201,30 @@ export function useProject() {
       throw err
     } finally {
       isLoading.value = false
+    }
+  }
+
+  async function retryBackgroundExtraction() {
+    if (!currentProject.value) return
+    const pid = currentProject.value.id
+    currentProject.value.is_extracting_background = true
+    currentProject.value.background_extraction_error = null
+    try {
+      const res = await api.extractBackground(pid, true)
+      if (currentProject.value && currentProject.value.id === pid) {
+        currentProject.value.has_background_audio = res.has_background_audio
+        currentProject.value.background_audio_path = res.background_audio_path
+        currentProject.value.is_extracting_background = res.is_extracting_background
+        currentProject.value.background_extraction_error = res.error
+      }
+      if (res.is_extracting_background) {
+        startBackgroundPoll(pid)
+      }
+    } catch (err: any) {
+      if (currentProject.value && currentProject.value.id === pid) {
+        currentProject.value.is_extracting_background = false
+        currentProject.value.background_extraction_error = err.message || 'Background extraction failed'
+      }
     }
   }
 
@@ -179,6 +243,7 @@ export function useProject() {
     regenerateSubtitle,
     generateChunkAudio,
     regenerateEntryAudio,
-    exportVideo
+    exportVideo,
+    retryBackgroundExtraction
   }
 }

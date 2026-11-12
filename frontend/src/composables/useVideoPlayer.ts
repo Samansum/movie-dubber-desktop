@@ -5,8 +5,10 @@ const duration = ref<number>(0)
 const isPlaying = ref<boolean>(false)
 const isMuteOriginal = ref<boolean>(true)
 const isMuteDubbed = ref<boolean>(false)
+const isMuteBackground = ref<boolean>(false)
 const videoRef = ref<HTMLVideoElement | null>(null)
 const dubbedAudioRef = ref<HTMLAudioElement | null>(null)
+const backgroundAudioRef = ref<HTMLAudioElement | null>(null)
 
 export function useVideoPlayer() {
   function formatTime(seconds: number): string {
@@ -27,6 +29,9 @@ export function useVideoPlayer() {
     if (dubbedAudioRef.value && !isMuteDubbed.value) {
       dubbedAudioRef.value.play().catch(() => {})
     }
+    if (backgroundAudioRef.value && !isMuteBackground.value) {
+      backgroundAudioRef.value.play().catch(() => {})
+    }
   }
 
   function pause() {
@@ -34,6 +39,9 @@ export function useVideoPlayer() {
     videoRef.value.pause()
     if (dubbedAudioRef.value) {
       dubbedAudioRef.value.pause()
+    }
+    if (backgroundAudioRef.value) {
+      backgroundAudioRef.value.pause()
     }
   }
 
@@ -50,6 +58,9 @@ export function useVideoPlayer() {
     if (!videoRef.value) return
     videoRef.value.currentTime = timeInSeconds
     currentTime.value = timeInSeconds
+    if (backgroundAudioRef.value) {
+      backgroundAudioRef.value.currentTime = timeInSeconds
+    }
   }
 
   function toggleMuteOriginal() {
@@ -66,20 +77,30 @@ export function useVideoPlayer() {
     }
   }
 
+  function toggleMuteBackground() {
+    isMuteBackground.value = !isMuteBackground.value
+    if (backgroundAudioRef.value) {
+      backgroundAudioRef.value.muted = isMuteBackground.value
+    }
+  }
+
   return {
     currentTime,
     duration,
     isPlaying,
     isMuteOriginal,
     isMuteDubbed,
+    isMuteBackground,
     videoRef,
     dubbedAudioRef,
+    backgroundAudioRef,
     formatTime,
     play,
     pause,
     togglePlay,
     seekTo,
     toggleMuteOriginal,
-    toggleMuteDubbed
+    toggleMuteDubbed,
+    toggleMuteBackground
   }
 }
