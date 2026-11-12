@@ -10,9 +10,10 @@
     <!-- Start Time -->
     <td class="col-time">
       <input
+        ref="startInputRef"
         v-model="localStart"
         class="time-input"
-        @change="onTimeChange"
+        @blur="onTimeBlur"
         placeholder="00:00:00,000"
       />
     </td>
@@ -20,16 +21,22 @@
     <!-- End Time -->
     <td class="col-time">
       <input
+        ref="endInputRef"
         v-model="localEnd"
         class="time-input"
-        @change="onTimeChange"
+        @blur="onTimeBlur"
         placeholder="00:00:00,000"
       />
     </td>
 
     <!-- Voice Profile ("Male" / "Female") -->
     <td class="col-voice">
-      <select v-model="localVoice" class="voice-select" @change="onVoiceChange">
+      <select
+        ref="voiceSelectRef"
+        v-model="localVoice"
+        class="voice-select"
+        @change="onVoiceChange"
+      >
         <option value="Male">Male</option>
         <option value="Female">Female</option>
       </select>
@@ -38,10 +45,11 @@
     <!-- Subtitle Text -->
     <td class="col-text">
       <textarea
+        ref="textInputRef"
         v-model="localText"
         class="text-input"
         rows="2"
-        @change="onTextChange"
+        @blur="onTextBlur"
         placeholder="Enter translated subtitle text..."
       ></textarea>
     </td>
@@ -94,12 +102,12 @@ const props = defineProps<{
   isActive?: boolean
 }>()
 
-const emit = defineEmits([
-  'update-entry',
-  'regenerate-audio',
-  'delete-entry',
-  'seek-video'
-])
+const emit = defineEmits<{
+  (e: 'update-entry', entry: SrtEntry, immediate?: boolean): void
+  (e: 'regenerate-audio', entry: SrtEntry): void
+  (e: 'delete-entry', index: number): void
+  (e: 'seek-video', start: string): void
+}>()
 
 function detectGenderFromText(text: string): 'Male' | 'Female' | null {
   if (!text) return null
@@ -115,12 +123,26 @@ const localEnd = ref(props.entry.end)
 const localText = ref(props.entry.text)
 const localVoice = ref(detectGenderFromText(props.entry.text) || props.entry.voice_profile || 'Male')
 
+const startInputRef = ref<HTMLInputElement | null>(null)
+const endInputRef = ref<HTMLInputElement | null>(null)
+const voiceSelectRef = ref<HTMLSelectElement | null>(null)
+const textInputRef = ref<HTMLTextAreaElement | null>(null)
+
 watch(() => props.entry, (newVal) => {
-  localStart.value = newVal.start
-  localEnd.value = newVal.end
-  localText.value = newVal.text
-  const detected = detectGenderFromText(newVal.text)
-  localVoice.value = detected || newVal.voice_profile || 'Male'
+  const active = typeof document !== 'undefined' ? document.activeElement : null
+  if (active !== startInputRef.value) {
+    localStart.value = newVal.start
+  }
+  if (active !== endInputRef.value) {
+    localEnd.value = newVal.end
+  }
+  if (active !== textInputRef.value) {
+    localText.value = newVal.text
+  }
+  if (active !== voiceSelectRef.value) {
+    const detected = detectGenderFromText(newVal.text)
+    localVoice.value = detected || newVal.voice_profile || 'Male'
+  }
 }, { deep: true })
 
 function srtToMs(srtTime: string): number {
@@ -132,22 +154,45 @@ function srtToMs(srtTime: string): number {
     const m = parseInt(parts[1], 10) || 0
     const [sStr, msStr] = parts[2].split(',')
     const s = parseInt(sStr, 10) || 0
-    const ms = parseInt(msStr || '0', 10) || 0
+    const ms = parseInt((msStr || '0').padEnd(3, '0').slice(0, 3), 10) || 0
     return (h * 3600 + m * 60 + s) * 1000 + ms
+  } else if (parts.length === 2) {
+    const m = parseInt(parts[0], 10) || 0
+    const [sStr, msStr] = parts[1].split(',')
+    const s = parseInt(sStr, 10) || 0
+    const ms = parseInt((msStr || '0').padEnd(3, '0').slice(0, 3), 10) || 0
+    return (m * 60 + s) * 1000 + ms
+  } else if (parts.length === 1) {
+    const [sStr, msStr] = parts[0].split(',')
+    const s = parseInt(sStr, 10) || 0
+    const ms = parseInt((msStr || '0').padEnd(3, '0').slice(0, 3), 10) || 0
+    return s * 1000 + ms
   }
   return 0
 }
 
-function onTimeChange() {
+function msToSrt(ms: number): string {
+  const h = Math.floor(ms / 3600000)
+  ms %= 3600000
+  const m = Math.floor(ms / 60000)
+  ms %= 60000
+  const s = Math.floor(ms / 1000)
+  const rem = ms % 1000
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(rem).padStart(3, '0')}`
+}
+
+function onTimeBlur() {
   const startMs = srtToMs(localStart.value)
   const endMs = srtToMs(localEnd.value)
+  localStart.value = msToSrt(startMs)
+  localEnd.value = msToSrt(endMs)
   emit('update-entry', {
     ...props.entry,
     start: localStart.value,
     end: localEnd.value,
     start_ms: startMs,
     end_ms: endMs
-  })
+  }, true)
 }
 
 function onVoiceChange() {
@@ -164,10 +209,10 @@ function onVoiceChange() {
     ...props.entry,
     voice_profile: localVoice.value,
     text: updatedText
-  })
+  }, true)
 }
 
-function onTextChange() {
+function onTextBlur() {
   const detected = detectGenderFromText(localText.value)
   if (detected && detected !== localVoice.value) {
     localVoice.value = detected
@@ -176,7 +221,7 @@ function onTextChange() {
     ...props.entry,
     text: localText.value,
     voice_profile: localVoice.value
-  })
+  }, true)
 }
 
 function previewAudio() {

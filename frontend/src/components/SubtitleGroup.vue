@@ -82,7 +82,7 @@
               :chunk-index="chunk.chunk_index"
               :project-id="projectId"
               :is-active="activeEntryId === entry.id"
-              @update-entry="onUpdateEntry(idx, $event)"
+              @update-entry="(updated, immediate) => onUpdateEntry(idx, updated, immediate)"
               @regenerate-audio="onRegenerateEntryAudio"
               @delete-entry="onDeleteEntry"
               @seek-video="onSeekVideo"
@@ -96,7 +96,15 @@
             <Plus :size="14" />
             Add Entry
           </button>
-          <span v-if="hasUnsavedChanges" class="unsaved-indicator">Auto-saving...</span>
+          <span v-if="saveStatus === 'saving'" class="saving-indicator">
+            <Loader2 :size="12" class="spin" />
+            Saving to SRT...
+          </span>
+          <span v-else-if="saveStatus === 'saved'" class="saved-indicator">
+            <Check :size="12" />
+            SRT file saved
+          </span>
+          <span v-else-if="hasUnsavedChanges" class="unsaved-indicator">Auto-saving...</span>
         </div>
       </div>
     </div>
@@ -111,7 +119,8 @@ import {
   Wand2,
   Sparkles,
   Loader2,
-  Plus
+  Plus,
+  Check
 } from 'lucide-vue-next'
 import type { ChunkMeta, SrtEntry } from '../types'
 import SrtEntryRow from './SrtEntryRow.vue'
@@ -191,48 +200,88 @@ function playChunk() {
   }
 }
 
+const saveStatus = ref<'idle' | 'saving' | 'saved'>('idle')
+const isSaving = ref(false)
+const savePending = ref(false)
+let saveTimeout: any = null
+let savedTimer: any = null
+
+function triggerSave(immediate = false) {
+  hasUnsavedChanges.value = true
+
+  if (immediate) {
+    if (saveTimeout) {
+      clearTimeout(saveTimeout)
+      saveTimeout = null
+    }
+    executeSave()
+  } else {
+    if (saveTimeout) clearTimeout(saveTimeout)
+    saveTimeout = setTimeout(() => {
+      executeSave()
+    }, 1000)
+  }
+}
+
+async function executeSave() {
+  if (saveTimeout) {
+    clearTimeout(saveTimeout)
+    saveTimeout = null
+  }
+
+  if (isSaving.value) {
+    savePending.value = true
+    return
+  }
+
+  isSaving.value = true
+  saveStatus.value = 'saving'
+
+  try {
+    const saved = await saveChunkEntries(props.chunk.chunk_index, entries.value)
+    if (saved) {
+      entries.value = [...saved]
+    }
+    saveStatus.value = 'saved'
+    hasUnsavedChanges.value = false
+    if (savedTimer) clearTimeout(savedTimer)
+    savedTimer = setTimeout(() => {
+      if (saveStatus.value === 'saved') {
+        saveStatus.value = 'idle'
+      }
+    }, 2500)
+  } catch (err) {
+    console.error('Failed to save SRT updates:', err)
+  } finally {
+    isSaving.value = false
+    if (savePending.value) {
+      savePending.value = false
+      executeSave()
+    }
+  }
+}
+
 async function onRegenerateSub() {
   await regenerateSubtitle(props.chunk.chunk_index)
   entries.value = [...(props.chunk.entries || [])]
 }
 
 async function onGenerateAudio() {
-  if (saveTimeout) {
-    clearTimeout(saveTimeout)
-    saveTimeout = null
-  }
-  if (hasUnsavedChanges.value) {
-    try {
-      const saved = await saveChunkEntries(props.chunk.chunk_index, entries.value)
-      if (saved) {
-        entries.value = [...saved]
-      }
-    } finally {
-      hasUnsavedChanges.value = false
-    }
+  if (hasUnsavedChanges.value || isSaving.value || savePending.value) {
+    await executeSave()
   }
   await generateChunkAudio(props.chunk.chunk_index)
 }
 
 async function onRegenerateEntryAudio(entry: SrtEntry) {
-  if (saveTimeout) {
-    clearTimeout(saveTimeout)
-    saveTimeout = null
-  }
-  if (hasUnsavedChanges.value) {
-    try {
-      const saved = await saveChunkEntries(props.chunk.chunk_index, entries.value)
-      if (saved) {
-        entries.value = [...saved]
-      }
-    } finally {
-      hasUnsavedChanges.value = false
-    }
+  if (hasUnsavedChanges.value || isSaving.value || savePending.value) {
+    await executeSave()
   }
   await regenerateEntryAudio(props.chunk.chunk_index, entry)
 }
 
-function onUpdateEntry(idx: number, updated: SrtEntry) {
+function onUpdateEntry(idx: number, updated: SrtEntry, immediate = true) {
+  const current = entries.value[idx]
   const prev = entries.value[idx - 1]
   const next = entries.value[idx + 1]
 
@@ -259,18 +308,32 @@ function onUpdateEntry(idx: number, updated: SrtEntry) {
     e_ms = next.start_ms
   }
 
-  updated.start_ms = s_ms
-  updated.end_ms = e_ms
-  updated.start = msToSrt(s_ms)
-  updated.end = msToSrt(e_ms)
+  const newEntry: SrtEntry = {
+    ...updated,
+    start_ms: s_ms,
+    end_ms: e_ms,
+    start: msToSrt(s_ms),
+    end: msToSrt(e_ms)
+  }
 
-  entries.value[idx] = updated
-  triggerAutoSave()
+  const isChanged = !current ||
+    current.start_ms !== newEntry.start_ms ||
+    current.end_ms !== newEntry.end_ms ||
+    current.start !== newEntry.start ||
+    current.end !== newEntry.end ||
+    current.voice_profile !== newEntry.voice_profile ||
+    current.text !== newEntry.text
+
+  entries.value[idx] = newEntry
+
+  if (isChanged || hasUnsavedChanges.value) {
+    triggerSave(immediate)
+  }
 }
 
 function onDeleteEntry(idx: number) {
   entries.value.splice(idx, 1)
-  triggerAutoSave()
+  triggerSave(true)
 }
 
 function addNewEntry() {
@@ -289,7 +352,7 @@ function addNewEntry() {
     voice_profile: 'Male'
   }
   entries.value.push(newEntry)
-  triggerAutoSave()
+  triggerSave(true)
 }
 
 function onSeekVideo(startStr: string) {
@@ -307,22 +370,6 @@ function msToSrt(ms: number): string {
   const s = Math.floor(ms / 1000)
   const rem = ms % 1000
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(rem).padStart(3, '0')}`
-}
-
-let saveTimeout: any = null
-function triggerAutoSave() {
-  hasUnsavedChanges.value = true
-  if (saveTimeout) clearTimeout(saveTimeout)
-  saveTimeout = setTimeout(async () => {
-    try {
-      const saved = await saveChunkEntries(props.chunk.chunk_index, entries.value)
-      if (saved) {
-        entries.value = [...saved]
-      }
-    } finally {
-      hasUnsavedChanges.value = false
-    }
-  }, 1000)
 }
 </script>
 
@@ -500,6 +547,23 @@ function triggerAutoSave() {
   .btn-sm {
     padding: 4px 10px;
     font-size: 12px;
+  }
+
+  .saving-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--primary);
+  }
+
+  .saved-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--success);
+    font-weight: 500;
   }
 
   .unsaved-indicator {
