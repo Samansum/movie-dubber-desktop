@@ -238,14 +238,22 @@ const hasBackgroundError = computed(() => {
 
 const backgroundTooltip = computed(() => {
   const devName = currentProject.value?.background_device_name || (currentProject.value?.background_device === 'cuda' ? 'GPU' : 'CPU')
-  if (isExtractingBackground.value) return `Extracting background sound with Demucs (${devName})...`
+  if (isExtractingBackground.value) {
+    const prog = currentProject.value?.background_progress ? ` (${currentProject.value.background_progress})` : ''
+    return `Extracting background sound with Demucs${prog} on ${devName}...`
+  }
   if (hasBackgroundError.value) return `Extraction failed: ${currentProject.value?.background_extraction_error}. Click to retry.`
   if (!hasBackgroundAudio.value) return 'No background audio available'
   return `${isMuteBackground.value ? 'Unmute' : 'Mute'} background sound (${devName})`
 })
 
 const backgroundPillText = computed(() => {
-  if (isExtractingBackground.value) return 'Extracting...'
+  if (isExtractingBackground.value) {
+    if (currentProject.value?.background_progress) {
+      return `Extracting ${currentProject.value.background_progress}`
+    }
+    return 'Extracting...'
+  }
   if (hasBackgroundError.value) return 'Retry'
   if (!hasBackgroundAudio.value) return 'No Audio'
   return isMuteBackground.value ? 'Muted' : 'Active'

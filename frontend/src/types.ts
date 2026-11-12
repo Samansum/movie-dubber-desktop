@@ -44,6 +44,9 @@ export interface Project {
   background_device?: string
   background_device_name?: string
   background_vram_gb?: number
+  background_progress?: string
+  background_progress_percent?: number
+  background_message?: string
 }
 
 export interface BackgroundStatusResponse {
@@ -53,6 +56,9 @@ export interface BackgroundStatusResponse {
   is_extracting_background: boolean
   status: 'idle' | 'running' | 'completed' | 'error'
   error?: string | null
+  progress?: string
+  progress_percent?: number
+  message?: string
   device?: string
   device_name?: string
   vram_gb?: number

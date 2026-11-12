@@ -29,6 +29,9 @@ function startBackgroundPoll(projectId: string) {
         currentProject.value.background_device = status.device
         currentProject.value.background_device_name = status.device_name
         currentProject.value.background_vram_gb = status.vram_gb
+        currentProject.value.background_progress = status.progress
+        currentProject.value.background_progress_percent = status.progress_percent
+        currentProject.value.background_message = status.message
       }
       if (!status.is_extracting_background) {
         clearInterval(bgPollTimer)
@@ -222,6 +225,9 @@ export function useProject() {
         currentProject.value.background_device = res.device
         currentProject.value.background_device_name = res.device_name
         currentProject.value.background_vram_gb = res.vram_gb
+        currentProject.value.background_progress = res.progress
+        currentProject.value.background_progress_percent = res.progress_percent
+        currentProject.value.background_message = res.message
       }
       if (res.is_extracting_background) {
         startBackgroundPoll(pid)

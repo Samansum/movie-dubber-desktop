@@ -72,6 +72,9 @@ class ProjectManager:
                 "is_extracting_background": is_running,
                 "status": status,
                 "error": error,
+                "progress": st.get("progress"),
+                "progress_percent": st.get("progress_percent", 0.0),
+                "message": st.get("message"),
                 "device": dev_info.get("device"),
                 "device_name": dev_info.get("device_name"),
                 "vram_gb": dev_info.get("vram_gb")
@@ -149,23 +152,47 @@ class ProjectManager:
 
         project_json_path = project_dir / "project.json"
         video_path = ""
+        chunk_paths = []
+        chunks_meta = []
         if project_json_path.exists():
             try:
                 with open(project_json_path, "r", encoding="utf-8") as f:
                     pdata = json.load(f)
                     video_path = pdata.get("original_video_path", "")
+                    chunks_meta = pdata.get("chunks", [])
+                    sorted_chunks = sorted(chunks_meta, key=lambda c: c.get("chunk_index", 0))
+                    for c in sorted_chunks:
+                        fpath = c.get("filepath", "")
+                        if not fpath or not os.path.exists(fpath):
+                            fpath = str(project_dir / "chunks" / c.get("filename", f"chunk_{c.get('chunk_index', 0)}.wav"))
+                        if os.path.exists(fpath):
+                            chunk_paths.append(fpath)
             except Exception:
                 pass
 
         extracted_audio = project_dir / "extracted_audio.wav"
         input_source = str(extracted_audio) if (extracted_audio.exists() and extracted_audio.stat().st_size > 0) else video_path
         if not input_source or not os.path.exists(input_source):
-            raise FileNotFoundError(f"No audio/video source found to extract background sound for {project_id}")
+            if chunk_paths and len(chunk_paths) > 0:
+                input_source = chunk_paths[0]
+            else:
+                raise FileNotFoundError(f"No audio/video source found to extract background sound for {project_id}")
 
+        def _on_progress(current_chunk: int, total_chunks: int, msg: str):
+            with self._bg_lock:
+                if project_id in self._bg_status:
+                    pct = round((current_chunk / total_chunks) * 100, 1) if total_chunks > 0 else 0
+                    self._bg_status[project_id]["progress"] = f"{current_chunk}/{total_chunks}"
+                    self._bg_status[project_id]["progress_percent"] = pct
+                    self._bg_status[project_id]["message"] = msg
+
+        has_all_chunks = (len(chunk_paths) == len(chunks_meta) and len(chunk_paths) > 0)
         extract_background_audio(
             input_audio_or_video_path=input_source,
             output_background_wav_path=str(bg_path),
-            temp_dir=str(project_dir / "temp")
+            temp_dir=str(project_dir / "temp"),
+            chunk_paths=chunk_paths if has_all_chunks else None,
+            progress_callback=_on_progress
         )
 
         # Update project.json
@@ -317,6 +344,9 @@ class ProjectManager:
         project_data["background_device"] = bg_status.get("device")
         project_data["background_device_name"] = bg_status.get("device_name")
         project_data["background_vram_gb"] = bg_status.get("vram_gb")
+        project_data["background_progress"] = bg_status.get("progress")
+        project_data["background_progress_percent"] = bg_status.get("progress_percent")
+        project_data["background_message"] = bg_status.get("message")
 
         # Load subtitles for each chunk
         for chunk in project_data.get("chunks", []):

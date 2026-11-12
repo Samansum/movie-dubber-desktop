@@ -208,117 +208,286 @@ def get_demucs_device_info() -> Dict[str, Any]:
             info["device_name"] = "NVIDIA CUDA GPU"
     return info
 
+def _read_log_tail(log_path: str, lines_count: int = 25) -> str:
+    """Reads the last N lines of a log file for error reporting."""
+    if not os.path.exists(log_path):
+        return ""
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+            return "".join(lines[-lines_count:]).strip()
+    except Exception:
+        return ""
+
+def _find_chunk_no_vocals(batch_out_dir: str, chunk_file: str) -> Optional[str]:
+    """Finds no_vocals.wav for a given track inside Demucs output directory."""
+    stem = Path(chunk_file).stem
+    expected = os.path.join(batch_out_dir, "htdemucs", stem, "no_vocals.wav")
+    if os.path.exists(expected):
+        return expected
+    for root, _, files in os.walk(batch_out_dir):
+        if stem.lower() in root.lower():
+            for f in files:
+                if f.lower() == "no_vocals.wav":
+                    return os.path.join(root, f)
+    for root, _, files in os.walk(batch_out_dir):
+        for f in files:
+            if f.lower() == "no_vocals.wav":
+                return os.path.join(root, f)
+    return None
+
+def _convert_to_pcm(input_wav: str, output_wav: str) -> None:
+    """Standardizes audio as 44.1kHz 16-bit stereo PCM WAV."""
+    out_dir = os.path.dirname(output_wav)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", input_wav,
+        "-acodec", "pcm_s16le",
+        "-ar", "44100",
+        "-ac", "2",
+        output_wav
+    ]
+    subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+
+def slice_audio_file(input_wav: str, slice_dir: str, slice_duration: float = 600.0) -> List[str]:
+    """
+    Slices an audio file into consecutive contiguous chunks of slice_duration seconds.
+    Uses sample-accurate PCM WAV cutting to ensure zero drift.
+    """
+    total_dur = get_media_duration(input_wav)
+    if total_dur <= 0:
+        return [input_wav]
+
+    os.makedirs(slice_dir, exist_ok=True)
+    slice_paths = []
+    start = 0.0
+    idx = 0
+    while start < total_dur:
+        dur = min(slice_duration, total_dur - start)
+        slice_path = os.path.join(slice_dir, f"slice_{idx:05d}.wav")
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", input_wav,
+            "-ss", f"{start:.3f}",
+            "-t", f"{dur:.3f}",
+            "-c:a", "pcm_s16le",
+            slice_path
+        ]
+        subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        slice_paths.append(slice_path)
+        start += dur
+        idx += 1
+    return slice_paths
+
 def extract_background_audio(
     input_audio_or_video_path: str,
     output_background_wav_path: str,
-    temp_dir: Optional[str] = None
+    temp_dir: Optional[str] = None,
+    chunk_paths: Optional[List[str]] = None,
+    progress_callback: Optional[Any] = None,
+    max_chunk_sec: float = 600.0,
+    batch_size: int = 4
 ) -> str:
     """
     Extracts background sound (instrumental, effects, ambience without vocals)
     from video or audio file using Demucs.
-    Returns path to output_background_wav_path.
+    If the audio exceeds max_chunk_sec (~10 min) or chunk_paths is provided,
+    it processes in chunks to prevent PyTorch tensor memory overflow (e.g. 34GB+),
+    separates each chunk on GPU/CPU, and joins the background tracks seamlessly.
     """
     if os.path.exists(output_background_wav_path) and os.path.getsize(output_background_wav_path) > 0:
         return output_background_wav_path
 
-    os.makedirs(os.path.dirname(output_background_wav_path), exist_ok=True)
-    temp_dir = temp_dir or os.path.join(os.path.dirname(output_background_wav_path), "temp")
-    os.makedirs(temp_dir, exist_ok=True)
+    out_dir = os.path.dirname(output_background_wav_path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    temp_dir = temp_dir or (os.path.join(out_dir, "temp") if out_dir else "temp")
+    if temp_dir:
+        os.makedirs(temp_dir, exist_ok=True)
+    bg_chunks_dir = os.path.join(temp_dir, "bg_chunks")
+    os.makedirs(bg_chunks_dir, exist_ok=True)
 
-    # 1. Ensure clean PCM WAV input for Demucs
-    clean_wav_input = input_audio_or_video_path
+    # 1. Determine target chunks
+    target_chunks: List[str] = []
+    auto_slice_dir = None
     cleanup_input_wav = False
-    if not input_audio_or_video_path.lower().endswith(".wav"):
-        clean_wav_input = os.path.join(temp_dir, f"demucs_input_{os.getpid()}.wav")
-        extract_audio(input_audio_or_video_path, clean_wav_input)
-        cleanup_input_wav = True
+    clean_wav_input = input_audio_or_video_path
 
-    demucs_out_dir = os.path.join(temp_dir, f"demucs_out_{os.getpid()}")
-    demucs_log_path = os.path.join(temp_dir, f"demucs_{os.getpid()}.log")
-    os.makedirs(demucs_out_dir, exist_ok=True)
+    if chunk_paths and len(chunk_paths) > 0 and all(os.path.exists(p) for p in chunk_paths):
+        target_chunks = list(chunk_paths)
+    else:
+        if not input_audio_or_video_path.lower().endswith(".wav"):
+            clean_wav_input = os.path.join(temp_dir, f"demucs_input_{os.getpid()}.wav")
+            extract_audio(input_audio_or_video_path, clean_wav_input)
+            cleanup_input_wav = True
 
-    try:
-        dev_info = get_demucs_device_info()
-        device = dev_info["device"]
-        env = os.environ.copy()
-        env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+        total_dur = get_media_duration(clean_wav_input)
+        if total_dur <= max_chunk_sec:
+            target_chunks = [clean_wav_input]
+        else:
+            print(f"[Demucs] Audio duration {total_dur:.1f}s exceeds chunk limit {max_chunk_sec}s; auto-slicing into {max_chunk_sec}s chunks to prevent tensor memory overflow...")
+            auto_slice_dir = os.path.join(temp_dir, f"auto_slices_{os.getpid()}")
+            target_chunks = slice_audio_file(clean_wav_input, auto_slice_dir, slice_duration=max_chunk_sec)
+
+    total_chunks = len(target_chunks)
+    dev_info = get_demucs_device_info()
+    device = dev_info["device"]
+    env = os.environ.copy()
+    env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+
+    if device == "cuda":
+        print(f"[Demucs] Starting background extraction on GPU '{dev_info['device_name']}' ({dev_info['vram_gb']} GB VRAM) for {total_chunks} chunk(s)...")
+    else:
+        print(f"[Demucs] Starting background extraction on CPU (multi-core) for {total_chunks} chunk(s)...")
+
+    # Fast path: Single chunk
+    if total_chunks == 1:
+        chunk_file = target_chunks[0]
+        demucs_out_dir = os.path.join(temp_dir, f"demucs_out_single_{os.getpid()}")
+        demucs_log_path = os.path.join(temp_dir, f"demucs_single_{os.getpid()}.log")
+        os.makedirs(demucs_out_dir, exist_ok=True)
+        try:
+            cmd = [
+                sys.executable, "-m", "demucs.separate",
+                "-n", "htdemucs",
+                "-d", device,
+                "--two-stems", "vocals",
+                "-o", demucs_out_dir,
+            ]
+            if device == "cpu":
+                cmd.extend(["--shifts", "0", "-j", "4"])
+            cmd.append(chunk_file)
+
+            with open(demucs_log_path, "w", encoding="utf-8") as log_f:
+                res = subprocess.run(cmd, env=env, stdout=log_f, stderr=subprocess.STDOUT, text=True)
+
+            if res.returncode != 0:
+                error_tail = _read_log_tail(demucs_log_path)
+                raise RuntimeError(f"Demucs separation failed with code {res.returncode}: {error_tail}")
+
+            no_vocals_file = _find_chunk_no_vocals(demucs_out_dir, chunk_file)
+            if not no_vocals_file or not os.path.exists(no_vocals_file):
+                raise FileNotFoundError(f"Demucs failed to produce no_vocals.wav in {demucs_out_dir}")
+
+            _convert_to_pcm(no_vocals_file, output_background_wav_path)
+            if progress_callback:
+                progress_callback(1, 1, "Completed")
+            print(f"[Demucs] Successfully generated background sound file: {output_background_wav_path}")
+            return output_background_wav_path
+        finally:
+            if os.path.exists(demucs_log_path):
+                try: os.remove(demucs_log_path)
+                except Exception: pass
+            if os.path.exists(demucs_out_dir):
+                shutil.rmtree(demucs_out_dir, ignore_errors=True)
+            if cleanup_input_wav and os.path.exists(clean_wav_input):
+                try: os.remove(clean_wav_input)
+                except Exception: pass
+
+    # Multi-chunk processing:
+    all_bg_chunk_paths = [os.path.join(bg_chunks_dir, f"bg_chunk_{i:05d}.wav") for i in range(total_chunks)]
+
+    # Identify chunks that still need separation (resumes seamlessly if partially done)
+    pending_items = []
+    for idx, (chunk_file, bg_out_file) in enumerate(zip(target_chunks, all_bg_chunk_paths)):
+        if os.path.exists(bg_out_file) and os.path.getsize(bg_out_file) > 0:
+            continue
+        pending_items.append((idx, chunk_file, bg_out_file))
+
+    completed_count = total_chunks - len(pending_items)
+    if progress_callback:
+        progress_callback(completed_count, total_chunks, f"{completed_count}/{total_chunks} chunks ready")
+
+    # Process pending chunks in batches of batch_size
+    batch_idx = 0
+    while batch_idx < len(pending_items):
+        batch = pending_items[batch_idx : batch_idx + batch_size]
+        batch_files = [item[1] for item in batch]
+        batch_out_dir = os.path.join(temp_dir, f"demucs_out_b_{os.getpid()}")
+        batch_log_path = os.path.join(temp_dir, f"demucs_b_{os.getpid()}.log")
+        os.makedirs(batch_out_dir, exist_ok=True)
 
         cmd = [
             sys.executable, "-m", "demucs.separate",
             "-n", "htdemucs",
             "-d", device,
             "--two-stems", "vocals",
-            "-o", demucs_out_dir,
+            "-o", batch_out_dir,
         ]
         if device == "cpu":
-            # On CPU, disable random equivariant shifts for fast single-pass separation
-            # and utilize multi-core workers
             cmd.extend(["--shifts", "0", "-j", "4"])
+        cmd.extend(batch_files)
 
-        cmd.append(clean_wav_input)
+        batch_str = f"{batch[0][0] + 1}-{batch[-1][0] + 1}" if len(batch) > 1 else f"{batch[0][0] + 1}"
+        print(f"[Demucs] Separating chunk(s) {batch_str} of {total_chunks}...")
 
-        if device == "cuda":
-            print(f"[Demucs] Executing background extraction on GPU '{dev_info['device_name']}' ({dev_info['vram_gb']} GB VRAM)...")
-        else:
-            print(f"[Demucs] Executing background extraction on CPU (multi-core)...")
-        with open(demucs_log_path, "w", encoding="utf-8") as log_f:
-            res = subprocess.run(cmd, env=env, stdout=log_f, stderr=subprocess.STDOUT, text=True)
+        try:
+            with open(batch_log_path, "w", encoding="utf-8") as log_f:
+                res = subprocess.run(cmd, env=env, stdout=log_f, stderr=subprocess.STDOUT, text=True)
 
-        if res.returncode != 0:
-            error_tail = ""
-            if os.path.exists(demucs_log_path):
-                try:
-                    with open(demucs_log_path, "r", encoding="utf-8", errors="replace") as lf:
-                        lines = lf.readlines()
-                        error_tail = "".join(lines[-25:])
-                except Exception:
-                    pass
-            print(f"[Demucs] Separation failed (code {res.returncode}):\n{error_tail}")
-            raise RuntimeError(f"Demucs separation failed with code {res.returncode}: {error_tail.strip()}")
+            if res.returncode != 0:
+                error_tail = _read_log_tail(batch_log_path)
+                raise RuntimeError(f"Demucs failed on chunk(s) {batch_str}: {error_tail}")
 
-        # Locate no_vocals.wav inside demucs_out_dir
-        no_vocals_file = None
-        for root, _, files in os.walk(demucs_out_dir):
-            for f in files:
-                if f.lower() == "no_vocals.wav":
-                    no_vocals_file = os.path.join(root, f)
-                    break
-            if no_vocals_file:
-                break
+            # For each item in batch, extract its no_vocals.wav
+            for idx, chunk_file, bg_out_file in batch:
+                chunk_stem = Path(chunk_file).stem
+                no_vocals = _find_chunk_no_vocals(batch_out_dir, chunk_file)
+                if not no_vocals or not os.path.exists(no_vocals):
+                    raise FileNotFoundError(f"Could not find no_vocals.wav for chunk {chunk_stem} in {batch_out_dir}")
 
-        if not no_vocals_file or not os.path.exists(no_vocals_file):
-            raise FileNotFoundError(f"Demucs failed to produce no_vocals.wav in {demucs_out_dir}")
+                _convert_to_pcm(no_vocals, bg_out_file)
+                completed_count += 1
+                if progress_callback:
+                    pct = round((completed_count / total_chunks) * 100, 1)
+                    progress_callback(completed_count, total_chunks, f"{completed_count}/{total_chunks} ({pct}%)")
 
-        # Standardize output as 44.1kHz 16-bit PCM WAV to match dubber pipeline
-        convert_cmd = [
+        finally:
+            if os.path.exists(batch_log_path):
+                try: os.remove(batch_log_path)
+                except Exception: pass
+            if os.path.exists(batch_out_dir):
+                shutil.rmtree(batch_out_dir, ignore_errors=True)
+
+        batch_idx += batch_size
+
+    # Verify all bg chunks exist
+    for idx, bg_f in enumerate(all_bg_chunk_paths):
+        if not os.path.exists(bg_f) or os.path.getsize(bg_f) == 0:
+            raise FileNotFoundError(f"Missing background audio chunk {idx}: {bg_f}")
+
+    # Concatenate all background chunks
+    print(f"[Demucs] Concatenating {total_chunks} background audio chunks into final output...")
+    concat_list_file = os.path.join(temp_dir, f"concat_bg_{os.getpid()}.txt")
+    try:
+        with open(concat_list_file, "w", encoding="utf-8") as f:
+            for p in all_bg_chunk_paths:
+                escaped = os.path.abspath(p).replace("\\", "/")
+                f.write(f"file '{escaped}'\n")
+
+        concat_cmd = [
             "ffmpeg", "-y",
-            "-i", no_vocals_file,
-            "-acodec", "pcm_s16le",
-            "-ar", "44100",
-            "-ac", "2",
+            "-f", "concat",
+            "-safe", "0",
+            "-i", concat_list_file,
+            "-c", "copy",
             output_background_wav_path
         ]
-        subprocess.run(convert_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
-        print(f"[Demucs] Successfully generated background sound file: {output_background_wav_path}")
-
-        # Clean up log file on success
-        if os.path.exists(demucs_log_path):
-            try:
-                os.remove(demucs_log_path)
-            except Exception:
-                pass
-
-        return output_background_wav_path
-
+        subprocess.run(concat_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        print(f"[Demucs] Successfully assembled background audio: {output_background_wav_path}")
     finally:
+        if os.path.exists(concat_list_file):
+            try: os.remove(concat_list_file)
+            except Exception: pass
+        # Clean up temporary background chunks and auto slices
+        shutil.rmtree(bg_chunks_dir, ignore_errors=True)
+        if auto_slice_dir and os.path.exists(auto_slice_dir):
+            shutil.rmtree(auto_slice_dir, ignore_errors=True)
         if cleanup_input_wav and os.path.exists(clean_wav_input):
-            try:
-                os.remove(clean_wav_input)
-            except Exception:
-                pass
-        if os.path.exists(demucs_out_dir):
-            try:
-                shutil.rmtree(demucs_out_dir, ignore_errors=True)
-            except Exception:
-                pass
+            try: os.remove(clean_wav_input)
+            except Exception: pass
+
+    return output_background_wav_path
 
