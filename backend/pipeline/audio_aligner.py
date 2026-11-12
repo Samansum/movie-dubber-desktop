@@ -1,10 +1,11 @@
 import os
+import sys
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from pydub import AudioSegment
-from backend.pipeline.tts_engine import generate_tts_audio, get_audio_duration_ms
+from backend.pipeline.tts_engine import generate_tts_audio, generate_batch_tts, get_audio_duration_ms
 
 MAX_SPEEDUP = 1.75
 
@@ -26,12 +27,16 @@ def adjust_audio_tempo(input_file: str, output_file: str, speed: float) -> str:
 
     cmd = [
         "ffmpeg", "-y",
+        "-threads", "2",
         "-i", input_file,
         "-filter:a", atempo,
         "-vn",
         output_file
     ]
-    subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    kwargs = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.BELOW_NORMAL_PRIORITY_CLASS
+    subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, **kwargs)
     return output_file
 
 def build_chunk_dubbed_audio(
@@ -65,6 +70,26 @@ def build_chunk_dubbed_audio(
 
     # Sort entries by start_ms
     sorted_entries = sorted(srt_entries, key=lambda x: x.get("start_ms", 0))
+
+    # Pre-generate missing TTS entries concurrently in a single event loop
+    missing_tts_tasks = []
+    for entry in sorted_entries:
+        entry_id = entry.get("id", 1)
+        text = (entry.get("text") or "").strip()
+        if not text:
+            continue
+        entry_tts_path = os.path.join(tts_dir, f"chunk_{chunk_index}_entry_{entry_id}.mp3")
+        if not os.path.exists(entry_tts_path) or os.path.getsize(entry_tts_path) == 0:
+            missing_tts_tasks.append({
+                "text": text,
+                "output_path": entry_tts_path,
+                "voice_profile": entry.get("voice_profile", "Male"),
+                "custom_male": male_voice,
+                "custom_female": female_voice
+            })
+
+    if missing_tts_tasks:
+        generate_batch_tts(missing_tts_tasks, concurrency=5)
 
     for entry in sorted_entries:
         entry_id = entry.get("id", 1)

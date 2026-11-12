@@ -81,7 +81,7 @@
               :index="idx"
               :chunk-index="chunk.chunk_index"
               :project-id="projectId"
-              :is-active="isEntryActive(entry)"
+              :is-active="activeEntryId === entry.id"
               @update-entry="onUpdateEntry(idx, $event)"
               @regenerate-audio="onRegenerateEntryAudio"
               @delete-entry="onDeleteEntry"
@@ -168,12 +168,19 @@ watch(() => props.chunk.entries, (newEntries) => {
   }
 }, { deep: true })
 
+const isChunkCurrent = computed(() => {
+  return currentTime.value >= props.chunk.start_time && currentTime.value < props.chunk.end_time
+})
+
+const activeEntryId = computed<number | null>(() => {
+  if (!isChunkCurrent.value) return null
+  const relTimeMs = (currentTime.value - props.chunk.start_time) * 1000
+  const active = entries.value.find(e => relTimeMs >= e.start_ms && relTimeMs <= e.end_ms)
+  return active ? active.id : null
+})
+
 function isEntryActive(entry: SrtEntry): boolean {
-  // Current time in video vs chunk start time + entry start ms
-  const chunkVideoStart = props.chunk.start_time
-  const entryStartSec = chunkVideoStart + (entry.start_ms / 1000)
-  const entryEndSec = chunkVideoStart + (entry.end_ms / 1000)
-  return currentTime.value >= entryStartSec && currentTime.value <= entryEndSec
+  return activeEntryId.value === entry.id
 }
 
 function playChunk() {

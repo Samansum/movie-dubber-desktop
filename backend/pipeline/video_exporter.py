@@ -1,7 +1,15 @@
 import os
+import sys
 import subprocess
 from pathlib import Path
 from typing import List, Optional
+
+def _run_cmd(cmd: List[str], **kwargs) -> subprocess.CompletedProcess:
+    """Runs a subprocess with BELOW_NORMAL_PRIORITY_CLASS on Windows so media playback is never starved."""
+    if sys.platform == "win32":
+        flags = kwargs.get("creationflags", 0)
+        kwargs["creationflags"] = flags | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+    return subprocess.run(cmd, **kwargs)
 
 def export_final_video(
     original_video_path: str,
@@ -44,7 +52,7 @@ def export_final_video(
         "-c", "pcm_s16le",
         full_dubbed_audio_path
     ]
-    subprocess.run(concat_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    _run_cmd(concat_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
 
     # Ensure output filename has proper extension
     if not output_filename.lower().endswith((".mp4", ".mkv", ".mov")):
@@ -87,6 +95,6 @@ def export_final_video(
             final_output_path
         ]
 
-    subprocess.run(mux_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    _run_cmd(mux_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
 
     return final_output_path

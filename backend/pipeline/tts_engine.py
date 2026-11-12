@@ -1,6 +1,7 @@
 import os
 import re
 import asyncio
+from typing import List, Dict, Any, Optional
 import edge_tts
 from pathlib import Path
 from pydub import AudioSegment
@@ -92,6 +93,37 @@ def generate_tts_audio(
             custom_female=custom_female
         )
     )
+
+async def generate_batch_tts_async(
+    tasks: List[Dict[str, Any]],
+    concurrency: int = 5
+) -> None:
+    """
+    Generates multiple TTS audio files concurrently with a bounded semaphore
+    within a single event loop to minimize network roundtrips and overhead.
+    """
+    if not tasks:
+        return
+
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def _worker(item: Dict[str, Any]):
+        async with semaphore:
+            await generate_tts_audio_async(
+                text=item["text"],
+                output_path=item["output_path"],
+                voice_profile=item.get("voice_profile", "Male"),
+                custom_male=item.get("custom_male"),
+                custom_female=item.get("custom_female")
+            )
+
+    await asyncio.gather(*[_worker(t) for t in tasks], return_exceptions=True)
+
+def generate_batch_tts(tasks: List[Dict[str, Any]], concurrency: int = 5) -> None:
+    """Synchronous entry point for generating multiple TTS files in a single event loop."""
+    if not tasks:
+        return
+    asyncio.run(generate_batch_tts_async(tasks, concurrency=concurrency))
 
 def get_audio_duration_ms(file_path: str) -> int:
     """Returns the duration of an audio file in milliseconds."""

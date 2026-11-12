@@ -1,5 +1,6 @@
 import os
 import sys
+import anyio
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
@@ -230,11 +231,11 @@ def export_project(project_id: str, data: ExportRequest) -> Dict[str, Any]:
         print(f"Error exporting project: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@get("/api/media/stream", sync_to_thread=False)
-def stream_media(request: Request, path: str) -> Stream:
+@get("/api/media/stream")
+async def stream_media(request: Request, path: str) -> Stream:
     """
     HTTP Range streaming endpoint for video and audio playback.
-    Enables seeking in HTML5 video and audio players.
+    Enables seeking in HTML5 video and audio players with non-blocking async chunk streaming.
     """
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Media file not found")
@@ -251,9 +252,13 @@ def stream_media(request: Request, path: str) -> Stream:
         ".mov": "video/quicktime",
         ".wav": "audio/wav",
         ".mp3": "audio/mpeg",
-        ".ogg": "audio/ogg"
+        ".ogg": "audio/ogg",
+        ".aac": "audio/aac",
+        ".flac": "audio/flac"
     }
     content_type = content_types.get(ext, "application/octet-stream")
+
+    STREAM_CHUNK_SIZE = 256 * 1024  # 256 KB non-blocking chunks
 
     if range_header:
         # Example range: "bytes=1000-2000" or "bytes=1000-"
@@ -266,15 +271,15 @@ def stream_media(request: Request, path: str) -> Stream:
         start = int(parts[0]) if parts[0] else 0
         end = int(parts[1]) if len(parts) > 1 and parts[1] else file_size - 1
         end = min(end, file_size - 1)
-        chunk_size = end - start + 1
+        chunk_size = max(0, end - start + 1)
 
-        def iterfile():
-            with open(path, "rb") as f:
-                f.seek(start)
+        async def iterfile():
+            async with await anyio.open_file(path, "rb") as f:
+                await f.seek(start)
                 bytes_left = chunk_size
                 while bytes_left > 0:
-                    read_bytes = min(bytes_left, 1024 * 1024)
-                    buf = f.read(read_bytes)
+                    read_bytes = min(bytes_left, STREAM_CHUNK_SIZE)
+                    buf = await f.read(read_bytes)
                     if not buf:
                         break
                     bytes_left -= len(buf)
@@ -287,9 +292,9 @@ def stream_media(request: Request, path: str) -> Stream:
         }
         return Stream(iterfile(), status_code=206, headers=headers, media_type=content_type)
     else:
-        def iterfile():
-            with open(path, "rb") as f:
-                while chunk := f.read(1024 * 1024):
+        async def iterfile():
+            async with await anyio.open_file(path, "rb") as f:
+                while chunk := await f.read(STREAM_CHUNK_SIZE):
                     yield chunk
 
         headers = {

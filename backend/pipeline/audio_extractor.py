@@ -6,6 +6,13 @@ import subprocess
 from pathlib import Path
 from typing import List, Dict, Any, Tuple, Optional
 
+def _run_cmd(cmd: List[str], **kwargs) -> subprocess.CompletedProcess:
+    """Runs a subprocess with BELOW_NORMAL_PRIORITY_CLASS on Windows so media playback is never starved."""
+    if sys.platform == "win32":
+        flags = kwargs.get("creationflags", 0)
+        kwargs["creationflags"] = flags | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+    return subprocess.run(cmd, **kwargs)
+
 def get_media_duration(file_path: str) -> float:
     """Uses ffprobe to get precise duration in seconds."""
     cmd = [
@@ -15,7 +22,7 @@ def get_media_duration(file_path: str) -> float:
         file_path
     ]
     try:
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+        res = _run_cmd(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
         return float(res.stdout.strip())
     except Exception as e:
         print(f"Error getting media duration with ffprobe: {e}")
@@ -26,6 +33,7 @@ def extract_audio(video_path: str, output_wav_path: str) -> str:
     os.makedirs(os.path.dirname(output_wav_path), exist_ok=True)
     cmd = [
         "ffmpeg", "-y",
+        "-threads", "2",
         "-i", video_path,
         "-vn",
         "-acodec", "pcm_s16le",
@@ -33,7 +41,7 @@ def extract_audio(video_path: str, output_wav_path: str) -> str:
         "-ac", "2",
         output_wav_path
     ]
-    subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    _run_cmd(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
     return output_wav_path
 
 def detect_silence_intervals(
@@ -47,12 +55,13 @@ def detect_silence_intervals(
     """
     cmd = [
         "ffmpeg",
+        "-threads", "2",
         "-i", wav_path,
         "-af", f"silencedetect=noise={silence_thresh_db}dB:d={min_silence_sec}",
         "-f", "null",
         "-"
     ]
-    process = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = _run_cmd(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     stderr_output = process.stderr
 
     silence_starts = []
@@ -156,7 +165,7 @@ def chunk_audio_at_silence(
             "-c", "copy",
             chunk_path
         ]
-        subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        _run_cmd(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         
         chunks_metadata.append({
             "chunk_index": i,
@@ -243,13 +252,14 @@ def _convert_to_pcm(input_wav: str, output_wav: str) -> None:
         os.makedirs(out_dir, exist_ok=True)
     cmd = [
         "ffmpeg", "-y",
+        "-threads", "2",
         "-i", input_wav,
         "-acodec", "pcm_s16le",
         "-ar", "44100",
         "-ac", "2",
         output_wav
     ]
-    subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    _run_cmd(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
 
 def slice_audio_file(input_wav: str, slice_dir: str, slice_duration: float = 600.0) -> List[str]:
     """
@@ -275,7 +285,7 @@ def slice_audio_file(input_wav: str, slice_dir: str, slice_duration: float = 600
             "-c:a", "pcm_s16le",
             slice_path
         ]
-        subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        _run_cmd(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         slice_paths.append(slice_path)
         start += dur
         idx += 1
@@ -361,7 +371,7 @@ def extract_background_audio(
             cmd.append(chunk_file)
 
             with open(demucs_log_path, "w", encoding="utf-8") as log_f:
-                res = subprocess.run(cmd, env=env, stdout=log_f, stderr=subprocess.STDOUT, text=True)
+                res = _run_cmd(cmd, env=env, stdout=log_f, stderr=subprocess.STDOUT, text=True)
 
             if res.returncode != 0:
                 error_tail = _read_log_tail(demucs_log_path)
@@ -425,7 +435,7 @@ def extract_background_audio(
 
         try:
             with open(batch_log_path, "w", encoding="utf-8") as log_f:
-                res = subprocess.run(cmd, env=env, stdout=log_f, stderr=subprocess.STDOUT, text=True)
+                res = _run_cmd(cmd, env=env, stdout=log_f, stderr=subprocess.STDOUT, text=True)
 
             if res.returncode != 0:
                 error_tail = _read_log_tail(batch_log_path)
@@ -475,7 +485,7 @@ def extract_background_audio(
             "-c", "copy",
             output_background_wav_path
         ]
-        subprocess.run(concat_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        _run_cmd(concat_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         print(f"[Demucs] Successfully assembled background audio: {output_background_wav_path}")
     finally:
         if os.path.exists(concat_list_file):
