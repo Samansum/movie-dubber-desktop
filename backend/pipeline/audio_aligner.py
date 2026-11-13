@@ -181,7 +181,7 @@ def build_chunk_dubbed_audio(
     male_voice: str = None,
     female_voice: str = None,
     force_tts: bool = False,
-    max_workers: int = 5
+    max_workers: int = 10
 ) -> str:
     """
     Creates blank audio matching the exact chunk duration, then overlays synthesized SRT entries:

@@ -458,7 +458,7 @@ class ProjectManager:
         project_id: str,
         chunk_index: int,
         force: bool = False,
-        max_workers: int = 5
+        max_workers: int = 10
     ) -> str:
         """
         Generates individual SRT entries audio with multi-threading (5 threads),

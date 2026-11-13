@@ -1,22 +1,34 @@
-import os
-import re
-import time
-import shutil
 import asyncio
-from typing import List, Dict, Any, Optional
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import edge_tts
-from pathlib import Path
+import os
+import random
+import re
+import shutil
+import threading
+import time
+import uuid
 from pydub import AudioSegment
+from typing import List, Dict, Any, Optional
 
 MALE_VOICE = "km-KH-PisethNeural"
 FEMALE_VOICE = "km-KH-SreyMomNeural"
+
 MAX_TTS_RETRIES = 5
-RETRY_DELAY_SEC = 1.0
+RETRY_DELAY_SEC = 1.0  # base delay, doubles each attempt (with jitter)
+MAX_RETRY_DELAY_SEC = 8.0
+REQUEST_TIMEOUT_SEC = 30.0  # a hung websocket must not stall the whole batch
+DEFAULT_CONCURRENCY = 10  # same as the old pipeline
+RETRY_PASS_CONCURRENCY = 3  # gentler pass for entries that failed (throttling)
+
+
+class TTSGenerationError(Exception):
+    """Raised when Edge-TTS fails after all retries and silent fallback is disabled."""
+
 
 def has_speakable_content(text: str) -> bool:
     """Checks if text contains letters or numbers in any language (including Khmer, Thai, etc.)."""
     return bool(re.search(r'[\w\u1780-\u17ff\u0e00-\u0e7f]', text))
+
 
 def clean_text_for_tts(text: str) -> str:
     """
@@ -53,11 +65,13 @@ def clean_text_for_tts(text: str) -> str:
 
     return cleaned
 
+
 def get_voice_for_profile(voice_profile: str, custom_male: str = None, custom_female: str = None) -> str:
     profile = (voice_profile or "").strip().lower()
     if profile == "female" or profile == "f":
         return custom_female or FEMALE_VOICE
     return custom_male or MALE_VOICE
+
 
 def get_entry_content_key(voice_profile: str, text: str) -> str:
     """Creates a unique deterministic key for checking whether cached audio matches current text and voice."""
@@ -65,8 +79,13 @@ def get_entry_content_key(voice_profile: str, text: str) -> str:
     profile = (voice_profile or "").strip().lower()
     return f"{profile}::{cleaned}"
 
+
 def save_entry_metadata(output_path: str, voice_profile: str, text: str) -> None:
-    """Saves a small .meta file alongside the mp3 storing voice profile and cleaned text."""
+    """
+    Saves a small .meta file alongside the mp3 storing voice profile and cleaned text.
+    NOTE: always pass the ORIGINAL entry text here (the key function cleans it itself),
+    otherwise the stored key can differ from the key computed at validation time.
+    """
     meta_path = output_path + ".meta"
     key = get_entry_content_key(voice_profile, text)
     try:
@@ -74,6 +93,7 @@ def save_entry_metadata(output_path: str, voice_profile: str, text: str) -> None
             f.write(key)
     except Exception:
         pass
+
 
 def is_entry_audio_valid_and_current(output_path: str, voice_profile: str, text: str) -> bool:
     """
@@ -98,14 +118,52 @@ def is_entry_audio_valid_and_current(output_path: str, voice_profile: str, text:
         save_entry_metadata(output_path, voice_profile, text)
         return True
 
+
+def _write_silence_sync(output_path: str, duration_ms: int) -> None:
+    silent = AudioSegment.silent(duration=duration_ms, frame_rate=44100)
+    silent.export(output_path, format="mp3")
+
+
+async def _write_silence(output_path: str, duration_ms: int) -> None:
+    # pydub export spawns ffmpeg; keep it off the event loop so other requests keep flowing
+    await asyncio.to_thread(_write_silence_sync, output_path, duration_ms)
+
+
+def _safe_remove(path: str) -> None:
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except Exception:
+        pass
+
+
+def _move_into_place(tmp_path: str, output_path: str) -> None:
+    """Atomically move tmp mp3 to its final path, with a Windows file-lock fallback."""
+    try:
+        os.replace(tmp_path, output_path)
+    except (PermissionError, OSError):
+        try:
+            with open(tmp_path, "rb") as src_f, open(output_path, "wb") as dst_f:
+                shutil.copyfileobj(src_f, dst_f)
+        finally:
+            _safe_remove(tmp_path)
+
+
 async def generate_tts_audio_async(
-    text: str,
-    output_path: str,
-    voice_profile: str = "Male",
-    custom_male: str = None,
-    custom_female: str = None,
-    max_retries: int = MAX_TTS_RETRIES
+        text: str,
+        output_path: str,
+        voice_profile: str = "Male",
+        custom_male: str = None,
+        custom_female: str = None,
+        max_retries: int = MAX_TTS_RETRIES,
+        silent_on_fail: bool = True
 ) -> str:
+    """
+    Generates one entry with Edge-TTS.
+    - Retries with exponential backoff + jitter and a per-request timeout.
+    - If every attempt fails: writes a silent clip (silent_on_fail=True) or raises
+      TTSGenerationError (silent_on_fail=False) so a batch can retry it in a gentler pass.
+    """
     output_dir = os.path.dirname(output_path)
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
@@ -113,85 +171,87 @@ async def generate_tts_audio_async(
 
     clean_text = clean_text_for_tts(text)
     if not clean_text or not has_speakable_content(clean_text):
-        # Create a tiny silent audio if empty or punctuation-only
-        silent = AudioSegment.silent(duration=500, frame_rate=44100)
-        silent.export(output_path, format="mp3")
-        save_entry_metadata(output_path, voice_profile, clean_text)
+        # Tiny silent audio for empty / punctuation-only text.
+        # Metadata uses the ORIGINAL text so the validity check matches next time.
+        await _write_silence(output_path, 500)
+        save_entry_metadata(output_path, voice_profile, text)
         return output_path
 
     # Clean up any stale empty file at output_path before starting
     if os.path.exists(output_path) and os.path.getsize(output_path) <= 100:
-        try:
-            os.remove(output_path)
-        except Exception:
-            pass
+        _safe_remove(output_path)
 
-    tmp_path = output_path + f".tmp_{os.getpid()}_{int(time.time() * 1000)}.mp3"
+    tmp_path = output_path + f".tmp_{uuid.uuid4().hex[:10]}.mp3"
     last_err: Optional[Exception] = None
 
     for attempt in range(1, max_retries + 1):
         try:
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except Exception:
-                    pass
+            _safe_remove(tmp_path)
 
             communicate = edge_tts.Communicate(clean_text, voice)
-            await communicate.save(tmp_path)
+            await asyncio.wait_for(communicate.save(tmp_path), timeout=REQUEST_TIMEOUT_SEC)
 
             if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 100:
-                try:
-                    if os.path.exists(output_path):
-                        try:
-                            os.remove(output_path)
-                        except Exception:
-                            pass
-                    os.replace(tmp_path, output_path)
-                except (PermissionError, OSError):
-                    # Windows file-locking fallback: copy stream directly
-                    try:
-                        with open(tmp_path, "rb") as src_f, open(output_path, "wb") as dst_f:
-                            shutil.copyfileobj(src_f, dst_f)
-                    finally:
-                        try:
-                            if os.path.exists(tmp_path):
-                                os.remove(tmp_path)
-                        except Exception:
-                            pass
-                save_entry_metadata(output_path, voice_profile, clean_text)
+                _move_into_place(tmp_path, output_path)
+                save_entry_metadata(output_path, voice_profile, text)
                 return output_path
-            else:
-                raise RuntimeError("Edge-TTS produced invalid or empty audio (<100 bytes).")
+            raise RuntimeError("Edge-TTS produced invalid or empty audio (<100 bytes).")
         except Exception as e:
             last_err = e
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except Exception:
-                    pass
-            print(f"  [TTS Retry] Attempt {attempt}/{max_retries} failed for '{clean_text[:35]}...': {e}")
+            _safe_remove(tmp_path)
+            err_text = str(e) or type(e).__name__
+            print(f"  [TTS Retry] Attempt {attempt}/{max_retries} failed for '{clean_text[:35]}...': {err_text}")
             if attempt < max_retries:
-                await asyncio.sleep(RETRY_DELAY_SEC)
+                delay = min(RETRY_DELAY_SEC * (2 ** (attempt - 1)), MAX_RETRY_DELAY_SEC)
+                await asyncio.sleep(delay + random.uniform(0, 0.5))
 
-    # Fallback to silent segment if TTS failed after max_retries
+    if not silent_on_fail:
+        raise TTSGenerationError(f"{output_path}: {last_err}")
+
+    # Final fallback: silent segment so the pipeline can still finish
     print(f"[ERROR] Failed TTS after {max_retries} retries for: {clean_text[:40]} | Last error: {last_err}")
-    silent = AudioSegment.silent(duration=1000, frame_rate=44100)
-    silent.export(output_path, format="mp3")
-    save_entry_metadata(output_path, voice_profile, clean_text)
+    await _write_silence(output_path, 1000)
+    save_entry_metadata(output_path, voice_profile, text)
     return output_path
 
+
+def _run_coro_blocking(coro_factory):
+    """
+    Runs an async function from sync code. Uses asyncio.run when no loop is running,
+    otherwise runs it in a helper thread (e.g. when called from inside FastAPI/async code).
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro_factory())
+
+    result: Dict[str, Any] = {}
+
+    def _runner():
+        try:
+            result["value"] = asyncio.run(coro_factory())
+        except BaseException as exc:  # noqa: BLE001
+            result["error"] = exc
+
+    t = threading.Thread(target=_runner, daemon=True)
+    t.start()
+    t.join()
+    if "error" in result:
+        raise result["error"]
+    return result.get("value")
+
+
 def generate_tts_audio(
-    text: str,
-    output_path: str,
-    voice_profile: str = "Male",
-    custom_male: str = None,
-    custom_female: str = None,
-    max_retries: int = MAX_TTS_RETRIES
+        text: str,
+        output_path: str,
+        voice_profile: str = "Male",
+        custom_male: str = None,
+        custom_female: str = None,
+        max_retries: int = MAX_TTS_RETRIES
 ) -> str:
-    """Synchronous wrapper for generating edge-tts audio with 5 retries."""
-    return asyncio.run(
-        generate_tts_audio_async(
+    """Synchronous wrapper for generating a single edge-tts audio file."""
+    return _run_coro_blocking(
+        lambda: generate_tts_audio_async(
             text=text,
             output_path=output_path,
             voice_profile=voice_profile,
@@ -201,77 +261,14 @@ def generate_tts_audio(
         )
     )
 
-def _generate_tts_task(task: Dict[str, Any]) -> str:
-    """Worker function executed in a worker thread to generate TTS audio for an entry."""
-    return generate_tts_audio(
-        text=task["text"],
-        output_path=task["output_path"],
-        voice_profile=task.get("voice_profile", "Male"),
-        custom_male=task.get("custom_male"),
-        custom_female=task.get("custom_female"),
-        max_retries=task.get("max_retries", MAX_TTS_RETRIES)
-    )
 
-def generate_batch_tts_multithreaded(
-    tasks: List[Dict[str, Any]],
-    max_workers: int = 5
-) -> None:
-    """
-    Generates multiple TTS audio files in parallel using multi-threading with 5 worker threads.
-    Each thread generates edge-tts audio independently in its own event loop with up to 5 retries.
-    Guarantees no entries are missed by performing a verification pass.
-    """
-    if not tasks:
-        return
-
-    worker_count = min(max_workers, max(1, len(tasks)))
-    print(f"[TTS Multithreading] Generating {len(tasks)} TTS entries across {worker_count} parallel threads...")
-
-    with ThreadPoolExecutor(max_workers=worker_count) as executor:
-        future_to_task = {executor.submit(_generate_tts_task, t): t for t in tasks}
-        for future in as_completed(future_to_task):
-            task = future_to_task[future]
-            try:
-                res_path = future.result()
-                if not os.path.exists(res_path) or os.path.getsize(res_path) <= 100:
-                    print(f"[TTS Warning] Empty output file for: {task.get('output_path')}")
-            except Exception as e:
-                print(f"[TTS Error] Thread failed for {task.get('output_path')}: {e}")
-
-    # Verification pass: ensure every task produced a valid, up-to-date audio file > 100 bytes
-    failed_tasks = []
-    for t in tasks:
-        p = t.get("output_path", "")
-        if not is_entry_audio_valid_and_current(p, t.get("voice_profile", "Male"), t.get("text", "")):
-            failed_tasks.append(t)
-
-    if failed_tasks:
-        print(f"[TTS Verification] {len(failed_tasks)} entries need re-processing. Retrying in dedicated pass...")
-        for t in failed_tasks:
-            try:
-                generate_tts_audio(
-                    text=t["text"],
-                    output_path=t["output_path"],
-                    voice_profile=t.get("voice_profile", "Male"),
-                    custom_male=t.get("custom_male"),
-                    custom_female=t.get("custom_female"),
-                    max_retries=MAX_TTS_RETRIES
-                )
-            except Exception as ex:
-                print(f"[TTS Fatal] Second pass failed for {t.get('output_path')}: {ex}")
-
-async def generate_batch_tts_async(
-    tasks: List[Dict[str, Any]],
-    concurrency: int = 5
-) -> None:
-    """
-    Generates multiple TTS audio files concurrently with a bounded semaphore
-    within a single event loop to minimize network roundtrips and overhead.
-    """
-    if not tasks:
-        return
-
-    semaphore = asyncio.Semaphore(concurrency)
+async def _run_pass(
+        tasks: List[Dict[str, Any]],
+        concurrency: int,
+        silent_on_fail: bool
+) -> List[Dict[str, Any]]:
+    """Runs tasks concurrently on ONE event loop; returns the tasks that failed."""
+    semaphore = asyncio.Semaphore(max(1, concurrency))
 
     async def _worker(item: Dict[str, Any]):
         async with semaphore:
@@ -281,24 +278,63 @@ async def generate_batch_tts_async(
                 voice_profile=item.get("voice_profile", "Male"),
                 custom_male=item.get("custom_male"),
                 custom_female=item.get("custom_female"),
-                max_retries=MAX_TTS_RETRIES
+                max_retries=item.get("max_retries", MAX_TTS_RETRIES),
+                silent_on_fail=silent_on_fail
             )
 
-    await asyncio.gather(*[_worker(t) for t in tasks], return_exceptions=True)
+    results = await asyncio.gather(*[_worker(t) for t in tasks], return_exceptions=True)
+    failed = []
+    for task, res in zip(tasks, results):
+        if isinstance(res, Exception):
+            failed.append(task)
+    return failed
 
-def generate_batch_tts(
-    tasks: List[Dict[str, Any]],
-    max_workers: int = 5,
-    concurrency: Optional[int] = None
+
+async def generate_batch_tts_async(
+        tasks: List[Dict[str, Any]],
+        concurrency: int = DEFAULT_CONCURRENCY
 ) -> None:
     """
-    Multi-threaded entry point for generating multiple TTS files with 5 worker threads.
-    Accepts max_workers or concurrency parameter.
+    Generates many TTS files concurrently on a single event loop with a bounded semaphore.
+    Pass 1: full concurrency, no silent fallback.
+    Pass 2: only the failures, lower concurrency (helps when Edge throttles), silent fallback allowed.
+    Both passes are parallel, so a few failures never turn into a slow serial loop.
     """
     if not tasks:
         return
-    threads = concurrency if concurrency is not None else max_workers
-    generate_batch_tts_multithreaded(tasks, max_workers=threads)
+
+    concurrency = max(1, min(concurrency, len(tasks)))
+    t0 = time.perf_counter()
+    failed = await _run_pass(tasks, concurrency, silent_on_fail=False)
+    print(f"[TTS] Pass 1: {len(tasks) - len(failed)}/{len(tasks)} ok in {time.perf_counter() - t0:.1f}s")
+
+    if failed:
+        retry_conc = min(RETRY_PASS_CONCURRENCY, len(failed))
+        print(f"[TTS] Retrying {len(failed)} failed entries at concurrency {retry_conc}...")
+        t1 = time.perf_counter()
+        await _run_pass(failed, retry_conc, silent_on_fail=True)
+        print(f"[TTS] Pass 2 done in {time.perf_counter() - t1:.1f}s")
+
+
+def generate_batch_tts(
+        tasks: List[Dict[str, Any]],
+        max_workers: int = DEFAULT_CONCURRENCY,
+        concurrency: Optional[int] = None
+) -> None:
+    """
+    Sync entry point. `max_workers` / `concurrency` = number of simultaneous Edge-TTS requests.
+    (Name kept for backward compatibility; it's now one event loop, not one thread per request.)
+    """
+    if not tasks:
+        return
+    conc = concurrency if concurrency is not None else max_workers
+    print(f"[TTS] Generating {len(tasks)} entries with {conc} concurrent requests...")
+    _run_coro_blocking(lambda: generate_batch_tts_async(tasks, concurrency=conc))
+
+
+# Backward-compatible alias for any old imports
+generate_batch_tts_multithreaded = generate_batch_tts
+
 
 def get_audio_duration_ms(file_path: str) -> int:
     """Returns the duration of an audio file in milliseconds."""
