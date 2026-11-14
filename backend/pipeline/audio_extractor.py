@@ -245,6 +245,23 @@ def _find_chunk_no_vocals(batch_out_dir: str, chunk_file: str) -> Optional[str]:
                 return os.path.join(root, f)
     return None
 
+def _find_chunk_vocals(batch_out_dir: str, chunk_file: str) -> Optional[str]:
+    """Finds vocals.wav (audio without background sound) for a given track inside Demucs output directory."""
+    stem = Path(chunk_file).stem
+    expected = os.path.join(batch_out_dir, "htdemucs", stem, "vocals.wav")
+    if os.path.exists(expected):
+        return expected
+    for root, _, files in os.walk(batch_out_dir):
+        if stem.lower() in root.lower():
+            for f in files:
+                if f.lower() == "vocals.wav":
+                    return os.path.join(root, f)
+    for root, _, files in os.walk(batch_out_dir):
+        for f in files:
+            if f.lower() == "vocals.wav":
+                return os.path.join(root, f)
+    return None
+
 def _convert_to_pcm(input_wav: str, output_wav: str) -> None:
     """Standardizes audio as 44.1kHz 16-bit stereo PCM WAV."""
     out_dir = os.path.dirname(output_wav)
@@ -294,6 +311,7 @@ def slice_audio_file(input_wav: str, slice_dir: str, slice_duration: float = 600
 def extract_background_audio(
     input_audio_or_video_path: str,
     output_background_wav_path: str,
+    output_no_background_wav_path: Optional[str] = None,
     temp_dir: Optional[str] = None,
     chunk_paths: Optional[List[str]] = None,
     progress_callback: Optional[Any] = None,
@@ -302,15 +320,23 @@ def extract_background_audio(
 ) -> str:
     """
     Extracts background sound (instrumental, effects, ambience without vocals)
+    and audio without background sound (isolated vocals/speech)
     from video or audio file using Demucs.
     If the audio exceeds max_chunk_sec (~10 min) or chunk_paths is provided,
     it processes in chunks to prevent PyTorch tensor memory overflow (e.g. 34GB+),
-    separates each chunk on GPU/CPU, and joins the background tracks seamlessly.
+    separates each chunk on GPU/CPU, and joins both background and no-background tracks seamlessly.
     """
-    if os.path.exists(output_background_wav_path) and os.path.getsize(output_background_wav_path) > 0:
+    out_dir = os.path.dirname(output_background_wav_path)
+    if not output_no_background_wav_path:
+        output_no_background_wav_path = os.path.join(out_dir, "audio_without_background.wav") if out_dir else "audio_without_background.wav"
+
+    bg_done = os.path.exists(output_background_wav_path) and os.path.getsize(output_background_wav_path) > 0
+    no_bg_done = (not output_no_background_wav_path) or (
+        os.path.exists(output_no_background_wav_path) and os.path.getsize(output_no_background_wav_path) > 0
+    )
+    if bg_done and no_bg_done:
         return output_background_wav_path
 
-    out_dir = os.path.dirname(output_background_wav_path)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
     temp_dir = temp_dir or (os.path.join(out_dir, "temp") if out_dir else "temp")
@@ -318,6 +344,8 @@ def extract_background_audio(
         os.makedirs(temp_dir, exist_ok=True)
     bg_chunks_dir = os.path.join(temp_dir, "bg_chunks")
     os.makedirs(bg_chunks_dir, exist_ok=True)
+    no_bg_chunks_dir = os.path.join(temp_dir, "no_bg_chunks")
+    os.makedirs(no_bg_chunks_dir, exist_ok=True)
 
     # 1. Determine target chunks
     target_chunks: List[str] = []
@@ -382,6 +410,18 @@ def extract_background_audio(
                 raise FileNotFoundError(f"Demucs failed to produce no_vocals.wav in {demucs_out_dir}")
 
             _convert_to_pcm(no_vocals_file, output_background_wav_path)
+
+            vocals_file = _find_chunk_vocals(demucs_out_dir, chunk_file)
+            if vocals_file and os.path.exists(vocals_file):
+                if output_no_background_wav_path:
+                    _convert_to_pcm(vocals_file, output_no_background_wav_path)
+                    print(f"[Demucs] Successfully generated audio without background file: {output_no_background_wav_path}")
+                if chunk_paths and len(chunk_paths) == 1:
+                    chunk_no_bg = os.path.join(os.path.dirname(chunk_file), f"{Path(chunk_file).stem}_no_bg.wav")
+                    _convert_to_pcm(vocals_file, chunk_no_bg)
+            else:
+                print(f"[Demucs] Warning: Demucs did not produce vocals.wav in {demucs_out_dir}")
+
             if progress_callback:
                 progress_callback(1, 1, "Completed")
             print(f"[Demucs] Successfully generated background sound file: {output_background_wav_path}")
@@ -392,19 +432,24 @@ def extract_background_audio(
                 except Exception: pass
             if os.path.exists(demucs_out_dir):
                 shutil.rmtree(demucs_out_dir, ignore_errors=True)
+            shutil.rmtree(bg_chunks_dir, ignore_errors=True)
+            shutil.rmtree(no_bg_chunks_dir, ignore_errors=True)
             if cleanup_input_wav and os.path.exists(clean_wav_input):
                 try: os.remove(clean_wav_input)
                 except Exception: pass
 
     # Multi-chunk processing:
     all_bg_chunk_paths = [os.path.join(bg_chunks_dir, f"bg_chunk_{i:05d}.wav") for i in range(total_chunks)]
+    all_no_bg_chunk_paths = [os.path.join(no_bg_chunks_dir, f"no_bg_chunk_{i:05d}.wav") for i in range(total_chunks)]
 
     # Identify chunks that still need separation (resumes seamlessly if partially done)
     pending_items = []
-    for idx, (chunk_file, bg_out_file) in enumerate(zip(target_chunks, all_bg_chunk_paths)):
-        if os.path.exists(bg_out_file) and os.path.getsize(bg_out_file) > 0:
+    for idx, (chunk_file, bg_out_file, no_bg_out_file) in enumerate(zip(target_chunks, all_bg_chunk_paths, all_no_bg_chunk_paths)):
+        bg_ok = os.path.exists(bg_out_file) and os.path.getsize(bg_out_file) > 0
+        no_bg_ok = os.path.exists(no_bg_out_file) and os.path.getsize(no_bg_out_file) > 0
+        if bg_ok and no_bg_ok:
             continue
-        pending_items.append((idx, chunk_file, bg_out_file))
+        pending_items.append((idx, chunk_file, bg_out_file, no_bg_out_file))
 
     completed_count = total_chunks - len(pending_items)
     if progress_callback:
@@ -441,14 +486,24 @@ def extract_background_audio(
                 error_tail = _read_log_tail(batch_log_path)
                 raise RuntimeError(f"Demucs failed on chunk(s) {batch_str}: {error_tail}")
 
-            # For each item in batch, extract its no_vocals.wav
-            for idx, chunk_file, bg_out_file in batch:
+            # For each item in batch, extract its no_vocals.wav and vocals.wav
+            for idx, chunk_file, bg_out_file, no_bg_out_file in batch:
                 chunk_stem = Path(chunk_file).stem
                 no_vocals = _find_chunk_no_vocals(batch_out_dir, chunk_file)
                 if not no_vocals or not os.path.exists(no_vocals):
                     raise FileNotFoundError(f"Could not find no_vocals.wav for chunk {chunk_stem} in {batch_out_dir}")
 
                 _convert_to_pcm(no_vocals, bg_out_file)
+
+                vocals = _find_chunk_vocals(batch_out_dir, chunk_file)
+                if vocals and os.path.exists(vocals):
+                    _convert_to_pcm(vocals, no_bg_out_file)
+                    if chunk_paths and len(chunk_paths) == total_chunks:
+                        chunk_no_bg = os.path.join(os.path.dirname(chunk_file), f"{chunk_stem}_no_bg.wav")
+                        _convert_to_pcm(vocals, chunk_no_bg)
+                else:
+                    print(f"[Demucs] Warning: Could not find vocals.wav for chunk {chunk_stem} in {batch_out_dir}")
+
                 completed_count += 1
                 if progress_callback:
                     pct = round((completed_count / total_chunks) * 100, 1)
@@ -491,13 +546,44 @@ def extract_background_audio(
         if os.path.exists(concat_list_file):
             try: os.remove(concat_list_file)
             except Exception: pass
-        # Clean up temporary background chunks and auto slices
-        shutil.rmtree(bg_chunks_dir, ignore_errors=True)
-        if auto_slice_dir and os.path.exists(auto_slice_dir):
-            shutil.rmtree(auto_slice_dir, ignore_errors=True)
-        if cleanup_input_wav and os.path.exists(clean_wav_input):
-            try: os.remove(clean_wav_input)
-            except Exception: pass
+
+    # Concatenate all audio without background chunks
+    if output_no_background_wav_path:
+        has_all_no_bg = all(os.path.exists(p) and os.path.getsize(p) > 0 for p in all_no_bg_chunk_paths)
+        if has_all_no_bg:
+            print(f"[Demucs] Concatenating {total_chunks} audio without background chunks into final output...")
+            concat_no_bg_list_file = os.path.join(temp_dir, f"concat_no_bg_{os.getpid()}.txt")
+            try:
+                with open(concat_no_bg_list_file, "w", encoding="utf-8") as f:
+                    for p in all_no_bg_chunk_paths:
+                        escaped = os.path.abspath(p).replace("\\", "/")
+                        f.write(f"file '{escaped}'\n")
+
+                concat_cmd = [
+                    "ffmpeg", "-y",
+                    "-f", "concat",
+                    "-safe", "0",
+                    "-i", concat_no_bg_list_file,
+                    "-c", "copy",
+                    output_no_background_wav_path
+                ]
+                _run_cmd(concat_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+                print(f"[Demucs] Successfully assembled audio without background: {output_no_background_wav_path}")
+            finally:
+                if os.path.exists(concat_no_bg_list_file):
+                    try: os.remove(concat_no_bg_list_file)
+                    except Exception: pass
+        else:
+            print(f"[Demucs] Warning: Not all audio without background chunks were created; skipping concatenation.")
+
+    # Clean up temporary background chunks, audio without background chunks, and auto slices
+    shutil.rmtree(bg_chunks_dir, ignore_errors=True)
+    shutil.rmtree(no_bg_chunks_dir, ignore_errors=True)
+    if auto_slice_dir and os.path.exists(auto_slice_dir):
+        shutil.rmtree(auto_slice_dir, ignore_errors=True)
+    if cleanup_input_wav and os.path.exists(clean_wav_input):
+        try: os.remove(clean_wav_input)
+        except Exception: pass
 
     return output_background_wav_path
 

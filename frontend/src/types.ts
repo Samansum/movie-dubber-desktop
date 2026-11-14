@@ -21,6 +21,8 @@ export interface ChunkMeta {
   dubbed_audio_filename: string
   has_srt: boolean
   has_dubbed_audio: boolean
+  has_no_background_audio?: boolean
+  no_background_audio_path?: string
   entries_count: number
   entries?: SrtEntry[]
   dubbed_audio_path?: string
@@ -39,6 +41,8 @@ export interface Project {
   chunks: ChunkMeta[]
   has_background_audio?: boolean
   background_audio_path?: string
+  has_audio_without_background?: boolean
+  audio_without_background_path?: string
   is_extracting_background?: boolean
   background_extraction_error?: string | null
   background_device?: string
@@ -53,6 +57,8 @@ export interface BackgroundStatusResponse {
   project_id: string
   has_background_audio: boolean
   background_audio_path: string
+  has_audio_without_background?: boolean
+  audio_without_background_path?: string
   is_extracting_background: boolean
   status: 'idle' | 'running' | 'completed' | 'error'
   error?: string | null

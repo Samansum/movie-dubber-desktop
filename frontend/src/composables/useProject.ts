@@ -37,6 +37,8 @@ function startBackgroundPoll(projectId: string) {
       if (currentProject.value && currentProject.value.id === projectId) {
         currentProject.value.has_background_audio = status.has_background_audio
         currentProject.value.background_audio_path = status.background_audio_path
+        currentProject.value.has_audio_without_background = status.has_audio_without_background
+        currentProject.value.audio_without_background_path = status.audio_without_background_path
         currentProject.value.is_extracting_background = status.is_extracting_background
         currentProject.value.background_extraction_error = status.error
         currentProject.value.background_device = status.device
@@ -49,6 +51,11 @@ function startBackgroundPoll(projectId: string) {
       if (!status.is_extracting_background) {
         clearInterval(bgPollTimer)
         bgPollTimer = null
+        api.getProject(projectId).then(updated => {
+          if (currentProject.value && currentProject.value.id === projectId) {
+            currentProject.value = updated
+          }
+        }).catch(() => {})
       }
     } catch {
       clearInterval(bgPollTimer)

@@ -2,6 +2,7 @@ import os
 import re
 import json
 import shutil
+import subprocess
 import threading
 from pathlib import Path
 from datetime import datetime
@@ -13,7 +14,8 @@ from backend.pipeline.audio_extractor import (
     chunk_audio_at_silence,
     get_media_duration,
     extract_background_audio,
-    get_demucs_device_info
+    get_demucs_device_info,
+    _run_cmd
 )
 from backend.pipeline.gemini_transcriber import (
     parse_srt,
@@ -60,6 +62,8 @@ class ProjectManager:
         project_dir = self.base_dir / project_id
         bg_path = project_dir / "background_audio.wav"
         has_bg = bg_path.exists() and bg_path.stat().st_size > 0
+        no_bg_path = project_dir / "audio_without_background.wav"
+        has_no_bg = no_bg_path.exists() and no_bg_path.stat().st_size > 0
 
         with self._bg_lock:
             thread = self._bg_threads.get(project_id)
@@ -81,6 +85,8 @@ class ProjectManager:
                 "project_id": project_id,
                 "has_background_audio": has_bg,
                 "background_audio_path": str(bg_path) if has_bg else "",
+                "has_audio_without_background": has_no_bg,
+                "audio_without_background_path": str(no_bg_path) if has_no_bg else "",
                 "is_extracting_background": is_running,
                 "status": status,
                 "error": error,
@@ -95,7 +101,8 @@ class ProjectManager:
     def ensure_background_audio(self, project_id: str, force: bool = False) -> None:
         """
         Starts extracting background audio from video into background_audio.wav
-        using Demucs if it doesn't already exist and is not already running.
+        and audio without background into audio_without_background.wav
+        using Demucs if they don't already exist and is not already running.
         Runs asynchronously in a background thread so creating/opening projects is fast.
         If a previous run failed with an error, it will NOT retry unless force=True.
         """
@@ -104,7 +111,8 @@ class ProjectManager:
             return
 
         bg_path = project_dir / "background_audio.wav"
-        if bg_path.exists() and bg_path.stat().st_size > 0 and not force:
+        no_bg_path = project_dir / "audio_without_background.wav"
+        if bg_path.exists() and bg_path.stat().st_size > 0 and no_bg_path.exists() and no_bg_path.stat().st_size > 0 and not force:
             return
 
         with self._bg_lock:
@@ -141,12 +149,13 @@ class ProjectManager:
 
     def extract_background_audio_sync(self, project_id: str) -> str:
         """
-        Synchronously extracts background audio using Demucs, or waits
-        for the currently running background thread to finish.
+        Synchronously extracts background audio and audio without background sound using Demucs,
+        or waits for the currently running background thread to finish.
         """
         project_dir = self.base_dir / project_id
         bg_path = project_dir / "background_audio.wav"
-        if bg_path.exists() and bg_path.stat().st_size > 0:
+        no_bg_path = project_dir / "audio_without_background.wav"
+        if bg_path.exists() and bg_path.stat().st_size > 0 and no_bg_path.exists() and no_bg_path.stat().st_size > 0:
             return str(bg_path)
 
         with self._bg_lock:
@@ -155,7 +164,7 @@ class ProjectManager:
         # If a worker thread is running, wait for it
         if active_thread and active_thread.is_alive() and active_thread != threading.current_thread():
             active_thread.join()
-            if bg_path.exists() and bg_path.stat().st_size > 0:
+            if bg_path.exists() and bg_path.stat().st_size > 0 and no_bg_path.exists() and no_bg_path.stat().st_size > 0:
                 return str(bg_path)
             with self._bg_lock:
                 st = self._bg_status.get(project_id, {})
@@ -202,10 +211,35 @@ class ProjectManager:
         extract_background_audio(
             input_audio_or_video_path=input_source,
             output_background_wav_path=str(bg_path),
+            output_no_background_wav_path=str(no_bg_path),
             temp_dir=str(project_dir / "temp"),
             chunk_paths=chunk_paths if has_all_chunks else None,
             progress_callback=_on_progress
         )
+
+        # Ensure all chunk audio without background files exist
+        if no_bg_path.exists() and no_bg_path.stat().st_size > 0:
+            chunks_dir = project_dir / "chunks"
+            for ch in chunks_meta:
+                idx = ch.get("chunk_index", 0)
+                chunk_no_bg = chunks_dir / f"chunk_{idx}_no_bg.wav"
+                if not (chunk_no_bg.exists() and chunk_no_bg.stat().st_size > 0):
+                    start_t = float(ch.get("start_time", 0.0))
+                    end_t = float(ch.get("end_time", start_t + float(ch.get("duration", 0.0))))
+                    dur = max(0.0, end_t - start_t)
+                    if dur > 0:
+                        cmd = [
+                            "ffmpeg", "-y",
+                            "-ss", f"{start_t:.3f}",
+                            "-t", f"{dur:.3f}",
+                            "-i", str(no_bg_path),
+                            "-c", "copy",
+                            str(chunk_no_bg)
+                        ]
+                        try:
+                            _run_cmd(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+                        except Exception as e:
+                            print(f"Error slicing audio without background for chunk {idx}: {e}")
 
         # Update project.json
         if project_json_path.exists():
@@ -214,7 +248,16 @@ class ProjectManager:
                     data = json.load(f)
                 data["has_background_audio"] = True
                 data["background_audio_path"] = str(bg_path)
+                has_no_bg = no_bg_path.exists() and no_bg_path.stat().st_size > 0
+                data["has_audio_without_background"] = has_no_bg
+                data["audio_without_background_path"] = str(no_bg_path) if has_no_bg else ""
                 data["updated_at"] = datetime.now().isoformat()
+                chunks_dir = project_dir / "chunks"
+                for ch in data.get("chunks", []):
+                    idx = ch.get("chunk_index", 0)
+                    ch_no_bg = chunks_dir / f"chunk_{idx}_no_bg.wav"
+                    ch["has_no_background_audio"] = ch_no_bg.exists() and ch_no_bg.stat().st_size > 0
+                    ch["no_background_audio_path"] = str(ch_no_bg) if ch["has_no_background_audio"] else ""
                 with open(project_json_path, "w", encoding="utf-8") as f:
                     json.dump(data, f, indent=2)
             except Exception as e:
@@ -345,12 +388,15 @@ class ProjectManager:
         with open(project_json_path, "r", encoding="utf-8") as f:
             project_data = json.load(f)
 
+        chunks_dir = project_dir / "chunks"
         srts_dir = project_dir / "srts"
         dubbed_dir = project_dir / "dubbed_chunks"
 
         bg_status = self.get_background_status(project_id)
         project_data["has_background_audio"] = bg_status["has_background_audio"]
         project_data["background_audio_path"] = bg_status["background_audio_path"]
+        project_data["has_audio_without_background"] = bg_status.get("has_audio_without_background", False)
+        project_data["audio_without_background_path"] = bg_status.get("audio_without_background_path", "")
         project_data["is_extracting_background"] = bg_status["is_extracting_background"]
         project_data["background_extraction_error"] = bg_status["error"]
         project_data["background_device"] = bg_status.get("device")
@@ -382,6 +428,12 @@ class ProjectManager:
             dubbed_file_path = dubbed_dir / chunk.get("dubbed_audio_filename", f"dubbed_chunk_{chunk['chunk_index']}.wav")
             chunk["has_dubbed_audio"] = dubbed_file_path.exists() and dubbed_file_path.stat().st_size > 0
             chunk["dubbed_audio_path"] = str(dubbed_file_path) if chunk["has_dubbed_audio"] else ""
+
+            # Check chunk audio without background file
+            ch_idx = chunk.get("chunk_index", 0)
+            no_bg_file = chunks_dir / f"chunk_{ch_idx}_no_bg.wav"
+            chunk["has_no_background_audio"] = no_bg_file.exists() and no_bg_file.stat().st_size > 0
+            chunk["no_background_audio_path"] = str(no_bg_file) if chunk["has_no_background_audio"] else ""
 
         return project_data
 
@@ -441,7 +493,16 @@ class ProjectManager:
         """
         Transcribes and translates chunk audio again with Gemini
         and saves updated subtitle (srt) file.
+        Uses audio without background sound instead of original chunk audio when available.
         """
+        # If background sound extraction is actively running, wait for it so we can use audio without background
+        if self.is_extracting_background(project_id):
+            print(f"[Transcribe] Background extraction is in progress for project '{project_id}'; waiting for it to finish to use audio without background...")
+            with self._bg_lock:
+                active_thread = self._bg_threads.get(project_id)
+            if active_thread and active_thread.is_alive() and active_thread != threading.current_thread():
+                active_thread.join()
+
         settings = get_settings()
         project_dir = self.base_dir / project_id
         chunks_dir = project_dir / "chunks"
@@ -450,13 +511,63 @@ class ProjectManager:
         if not chunk_path.exists():
             raise FileNotFoundError(f"Chunk audio not found: {chunk_path}")
 
+        # Check for chunk audio without background
+        no_bg_chunk_path = chunks_dir / f"chunk_{chunk_index}_no_bg.wav"
+        if not (no_bg_chunk_path.exists() and no_bg_chunk_path.stat().st_size > 0):
+            # If chunk file without background does not exist yet, check if project-level audio_without_background.wav exists
+            no_bg_full = project_dir / "audio_without_background.wav"
+            if not (no_bg_full.exists() and no_bg_full.stat().st_size > 0):
+                for alt_name in ["no_background_audio.wav", "vocals_audio.wav", "vocals.wav"]:
+                    alt_p = project_dir / alt_name
+                    if alt_p.exists() and alt_p.stat().st_size > 0:
+                        no_bg_full = alt_p
+                        break
+
+            if no_bg_full.exists() and no_bg_full.stat().st_size > 0:
+                start_t, end_t = 0.0, 0.0
+                project_json_path = project_dir / "project.json"
+                if project_json_path.exists():
+                    try:
+                        with open(project_json_path, "r", encoding="utf-8") as f:
+                            pj_data = json.load(f)
+                        for ch in pj_data.get("chunks", []):
+                            if ch.get("chunk_index") == chunk_index:
+                                start_t = float(ch.get("start_time", 0.0))
+                                end_t = float(ch.get("end_time", start_t + float(ch.get("duration", 0.0))))
+                                break
+                    except Exception:
+                        pass
+                
+                dur = max(0.0, end_t - start_t)
+                if dur > 0:
+                    slice_cmd = [
+                        "ffmpeg", "-y",
+                        "-ss", f"{start_t:.3f}",
+                        "-t", f"{dur:.3f}",
+                        "-i", str(no_bg_full),
+                        "-c", "copy",
+                        str(no_bg_chunk_path)
+                    ]
+                    try:
+                        _run_cmd(slice_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+                    except Exception as ex:
+                        print(f"Failed to slice audio without background for chunk {chunk_index}: {ex}")
+
+        # Use audio without background if available, otherwise fallback to original chunk audio
+        if no_bg_chunk_path.exists() and no_bg_chunk_path.stat().st_size > 0:
+            target_audio = str(no_bg_chunk_path)
+            print(f"[Transcribe] Using audio without background sound for chunk {chunk_index}: {target_audio}")
+        else:
+            target_audio = str(chunk_path)
+            print(f"[Transcribe] Audio without background sound not available, using original chunk audio for chunk {chunk_index}: {target_audio}")
+
         srts_dir = project_dir / "srts"
         srts_dir.mkdir(exist_ok=True)
         subtitle_num = chunk_index + 1
         srt_file_path = srts_dir / f"subtitle_{subtitle_num}.srt"
 
         entries = transcribe_and_translate_chunk(
-            audio_path=str(chunk_path),
+            audio_path=target_audio,
             api_key=settings.gemini_api_key,
             api_keys=settings.gemini_api_keys,
             target_language=settings.target_language,

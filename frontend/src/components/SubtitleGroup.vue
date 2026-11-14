@@ -60,7 +60,7 @@
         <button
           class="btn btn-secondary group-action-btn regen-sub-btn"
           :disabled="chunk.isRegeneratingSub"
-          title="Re-transcribe and translate"
+          :title="chunk.has_no_background_audio ? 'Transcribe and translate with Gemini (using clean audio without background sound)' : 'Transcribe and translate with Gemini'"
           @click="onRegenerateSub"
         >
           <Sparkles v-if="!chunk.isRegeneratingSub" :size="14" />
