@@ -37,12 +37,23 @@ class ProjectManager:
         self._bg_threads: Dict[str, threading.Thread] = {}
         self._bg_status: Dict[str, Dict[str, Any]] = {}
         self._bg_lock = threading.Lock()
+        self._project_lock = threading.Lock()
+        self._active_audio_jobs: set = set()
+        self._jobs_lock = threading.Lock()
 
     def is_extracting_background(self, project_id: str) -> bool:
         """Returns True if a background extraction task is actively running for this project."""
         with self._bg_lock:
             thread = self._bg_threads.get(project_id)
             return thread is not None and thread.is_alive()
+
+    def is_audio_processing(self, project_id: str) -> bool:
+        """Returns True if background extraction or any chunk/entry audio generation is active for this project."""
+        if self.is_extracting_background(project_id):
+            return True
+        with self._jobs_lock:
+            prefix = f"{project_id}_"
+            return any(k.startswith(prefix) for k in self._active_audio_jobs)
 
     def get_background_status(self, project_id: str) -> Dict[str, Any]:
         """Returns background extraction status for a project."""
@@ -403,18 +414,22 @@ class ProjectManager:
         with open(srt_file_path, "w", encoding="utf-8") as f:
             f.write(srt_content)
 
-        # Update project.json updated_at
+        # Update project.json updated_at under thread lock
         project_json_path = project_dir / "project.json"
         if project_json_path.exists():
-            with open(project_json_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            data["updated_at"] = datetime.now().isoformat()
-            for ch in data.get("chunks", []):
-                if ch.get("chunk_index") == chunk_index:
-                    ch["entries_count"] = len(fixed_entries)
-                    ch["has_srt"] = True
-            with open(project_json_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+            with self._project_lock:
+                try:
+                    with open(project_json_path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    data["updated_at"] = datetime.now().isoformat()
+                    for ch in data.get("chunks", []):
+                        if ch.get("chunk_index") == chunk_index:
+                            ch["entries_count"] = len(fixed_entries)
+                            ch["has_srt"] = True
+                    with open(project_json_path, "w", encoding="utf-8") as f:
+                        json.dump(data, f, indent=2)
+                except Exception as e:
+                    print(f"Error updating project.json in save_chunk_entries: {e}")
 
         return {"success": True, "entries_count": len(fixed_entries), "entries": fixed_entries}
 
@@ -461,48 +476,90 @@ class ProjectManager:
         max_workers: int = 10
     ) -> str:
         """
-        Generates individual SRT entries audio with multi-threading (5 threads),
-        then combines them into chunk dubbed audio using the speedup/overlay algorithm.
+        Generates individual SRT entries audio with multi-threading,
+        then combines them into chunk dubbed audio using parallel tempo adjustment and numpy assembly.
         """
-        settings = get_settings()
-        project = self.get_project(project_id)
-        
-        # Find target chunk
-        target_chunk = None
-        for ch in project.get("chunks", []):
-            if ch.get("chunk_index") == chunk_index:
-                target_chunk = ch
-                break
+        job_key = f"{project_id}_chunk_{chunk_index}"
+        with self._jobs_lock:
+            self._active_audio_jobs.add(job_key)
+        try:
+            settings = get_settings()
+            project_dir = self.base_dir / project_id
+            project_json_path = project_dir / "project.json"
 
-        if not target_chunk:
-            raise ValueError(f"Chunk {chunk_index} not found in project {project_id}")
+            if not project_dir.exists():
+                raise FileNotFoundError(f"Project {project_id} not found.")
 
-        entries = target_chunk.get("entries", [])
-        if not entries:
-            raise ValueError(f"No subtitle entries found for chunk {chunk_index}. Please transcribe first.")
+            duration = 420.0
+            if project_json_path.exists():
+                with self._project_lock:
+                    try:
+                        with open(project_json_path, "r", encoding="utf-8") as f:
+                            pdata = json.load(f)
+                        for ch in pdata.get("chunks", []):
+                            if ch.get("chunk_index") == chunk_index:
+                                duration = float(ch.get("duration", 420.0))
+                                break
+                    except Exception as e:
+                        print(f"Error reading chunk duration from project.json: {e}")
 
-        project_dir = self.base_dir / project_id
-        tts_dir = project_dir / "tts"
-        dubbed_dir = project_dir / "dubbed_chunks"
-        temp_dir = project_dir / "temp"
+            # Read only the target chunk's SRT file
+            srts_dir = project_dir / "srts"
+            subtitle_num = chunk_index + 1
+            srt_file_path = srts_dir / f"subtitle_{subtitle_num}.srt"
 
-        output_dubbed_path = str(dubbed_dir / f"dubbed_chunk_{chunk_index}.wav")
-        duration = float(target_chunk.get("duration", 420.0))
+            if not srt_file_path.exists():
+                raise ValueError(f"No subtitle entries found for chunk {chunk_index} ({srt_file_path.name}). Please transcribe first.")
 
-        build_chunk_dubbed_audio(
-            chunk_index=chunk_index,
-            chunk_duration_sec=duration,
-            srt_entries=entries,
-            tts_dir=str(tts_dir),
-            output_dubbed_path=output_dubbed_path,
-            temp_dir=str(temp_dir),
-            male_voice=settings.male_voice,
-            female_voice=settings.female_voice,
-            force_tts=force,
-            max_workers=max_workers
-        )
+            try:
+                with open(srt_file_path, "r", encoding="utf-8") as sf:
+                    content = sf.read()
+                entries = parse_srt(content, default_voice="Male")
+            except Exception as e:
+                raise ValueError(f"Failed to read SRT file {srt_file_path}: {e}")
 
-        return output_dubbed_path
+            if not entries:
+                raise ValueError(f"No subtitle entries found for chunk {chunk_index}. Please transcribe first.")
+
+            tts_dir = project_dir / "tts"
+            dubbed_dir = project_dir / "dubbed_chunks"
+            temp_dir = project_dir / "temp"
+
+            output_dubbed_path = str(dubbed_dir / f"dubbed_chunk_{chunk_index}.wav")
+
+            build_chunk_dubbed_audio(
+                chunk_index=chunk_index,
+                chunk_duration_sec=duration,
+                srt_entries=entries,
+                tts_dir=str(tts_dir),
+                output_dubbed_path=output_dubbed_path,
+                temp_dir=str(temp_dir),
+                male_voice=settings.male_voice,
+                female_voice=settings.female_voice,
+                force_tts=force,
+                max_workers=max_workers
+            )
+
+            # Update chunk status in project.json under lock
+            if project_json_path.exists():
+                with self._project_lock:
+                    try:
+                        with open(project_json_path, "r", encoding="utf-8") as f:
+                            data = json.load(f)
+                        data["updated_at"] = datetime.now().isoformat()
+                        for ch in data.get("chunks", []):
+                            if ch.get("chunk_index") == chunk_index:
+                                ch["has_dubbed_audio"] = True
+                                ch["dubbed_audio_filename"] = f"dubbed_chunk_{chunk_index}.wav"
+                        with open(project_json_path, "w", encoding="utf-8") as f:
+                            json.dump(data, f, indent=2)
+                    except Exception as e:
+                        print(f"Error updating project.json after chunk audio generation: {e}")
+
+            return output_dubbed_path
+        finally:
+            with self._jobs_lock:
+                self._active_audio_jobs.discard(job_key)
 
     def regenerate_entry_audio(
         self,
@@ -513,27 +570,77 @@ class ProjectManager:
         voice_profile: str
     ) -> str:
         """Regenerates a single SRT entry audio file with edge-tts."""
-        settings = get_settings()
+        job_key = f"{project_id}_entry_{chunk_index}_{entry_id}"
+        with self._jobs_lock:
+            self._active_audio_jobs.add(job_key)
+        try:
+            settings = get_settings()
+            project_dir = self.base_dir / project_id
+            tts_dir = project_dir / "tts"
+            tts_dir.mkdir(exist_ok=True)
+            
+            entry_tts_path = str(tts_dir / f"chunk_{chunk_index}_entry_{entry_id}.mp3")
+            
+            generate_tts_audio(
+                text=text,
+                output_path=entry_tts_path,
+                voice_profile=voice_profile,
+                custom_male=settings.male_voice,
+                custom_female=settings.female_voice
+            )
+
+            # If chunk dubbed audio already exists, re-align chunk so the newly regenerated audio is embedded immediately
+            dubbed_file = project_dir / "dubbed_chunks" / f"dubbed_chunk_{chunk_index}.wav"
+            if dubbed_file.exists():
+                try:
+                    self.generate_chunk_audio(project_id, chunk_index, force=False)
+                except Exception as e:
+                    print(f"Warning: Failed to update chunk dubbed audio after regenerating entry {entry_id}: {e}")
+
+            return entry_tts_path
+        finally:
+            with self._jobs_lock:
+                self._active_audio_jobs.discard(job_key)
+
+    def clear_project_cache(self, project_id: str) -> Dict[str, Any]:
+        """
+        Deletes all files inside the temp and tts directories under the project directory.
+        Re-creates empty temp and tts directories so subsequent operations can use them.
+        """
         project_dir = self.base_dir / project_id
-        tts_dir = project_dir / "tts"
-        tts_dir.mkdir(exist_ok=True)
-        
-        entry_tts_path = str(tts_dir / f"chunk_{chunk_index}_entry_{entry_id}.mp3")
-        
-        generate_tts_audio(
-            text=text,
-            output_path=entry_tts_path,
-            voice_profile=voice_profile,
-            custom_male=settings.male_voice,
-            custom_female=settings.female_voice
-        )
+        if not project_dir.exists():
+            raise FileNotFoundError(f"Project {project_id} not found.")
 
-        # If chunk dubbed audio already exists, re-align chunk so the newly regenerated audio is embedded immediately
-        dubbed_file = project_dir / "dubbed_chunks" / f"dubbed_chunk_{chunk_index}.wav"
-        if dubbed_file.exists():
-            try:
-                self.generate_chunk_audio(project_id, chunk_index, force=False)
-            except Exception as e:
-                print(f"Warning: Failed to update chunk dubbed audio after regenerating entry {entry_id}: {e}")
+        deleted_files = 0
+        freed_bytes = 0
 
-        return entry_tts_path
+        for dirname in ["temp", "tts"]:
+            target_dir = project_dir / dirname
+            if target_dir.exists():
+                for item in list(target_dir.iterdir()):
+                    try:
+                        if item.is_file() or item.is_symlink():
+                            freed_bytes += item.stat().st_size
+                            item.unlink()
+                            deleted_files += 1
+                        elif item.is_dir():
+                            for sub_file in item.rglob('*'):
+                                if sub_file.is_file():
+                                    freed_bytes += sub_file.stat().st_size
+                                    deleted_files += 1
+                            shutil.rmtree(item, ignore_errors=True)
+                    except Exception as e:
+                        print(f"Error removing cached file {item}: {e}")
+            else:
+                target_dir.mkdir(parents=True, exist_ok=True)
+
+        # Re-ensure empty directories exist
+        (project_dir / "temp").mkdir(parents=True, exist_ok=True)
+        (project_dir / "tts").mkdir(parents=True, exist_ok=True)
+
+        return {
+            "success": True,
+            "project_id": project_id,
+            "deleted_files": deleted_files,
+            "freed_bytes": freed_bytes
+        }

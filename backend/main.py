@@ -244,6 +244,24 @@ def export_project(project_id: str, data: ExportRequest) -> Dict[str, Any]:
         print(f"Error exporting project: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+@post("/api/projects/{project_id:str}/clear-cache", status_code=200, sync_to_thread=True)
+def clear_cache(project_id: str) -> Dict[str, Any]:
+    try:
+        if pm.is_audio_processing(project_id):
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot clear cache while audio processing is in progress"
+            )
+        result = pm.clear_project_cache(project_id)
+        return result
+    except HTTPException:
+        raise
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Project not found")
+    except Exception as e:
+        print(f"Error clearing project cache: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @get("/api/media/stream")
 async def stream_media(request: Request, path: str) -> Stream:
     """
@@ -271,7 +289,7 @@ async def stream_media(request: Request, path: str) -> Stream:
     }
     content_type = content_types.get(ext, "application/octet-stream")
 
-    STREAM_CHUNK_SIZE = 256 * 1024  # 256 KB non-blocking chunks
+    STREAM_CHUNK_SIZE = 512 * 1024  # 512 KB non-blocking chunks
 
     if range_header:
         # Example range: "bytes=1000-2000" or "bytes=1000-"
@@ -339,6 +357,7 @@ app = Litestar(
         get_project_background_status,
         extract_project_background,
         export_project,
+        clear_cache,
         stream_media,
     ],
     cors_config=cors_config,
@@ -351,4 +370,4 @@ app = Litestar(
 if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", 8765))
-    uvicorn.run("backend.main:app", host="127.0.0.1", port=port, log_level="info", reload=True)
+    uvicorn.run("backend.main:app", host="127.0.0.1", port=port, log_level="info", reload=False)

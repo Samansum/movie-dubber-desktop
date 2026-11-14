@@ -39,6 +39,18 @@
         >
           {{ allExpanded ? 'Collapse All' : 'Expand All' }}
         </button>
+
+        <!-- Clear cache button -->
+        <button
+          class="btn btn-outline btn-sm clear-cache-btn"
+          :disabled="!projectId || isAudioProcessing || isClearingCache"
+          :title="!projectId ? 'No project loaded' : isAudioProcessing ? 'Audio processing in progress (disabled)' : 'Remove all temporary files and generated TTS audio cache in this project'"
+          @click="handleClearCache"
+        >
+          <Loader2 v-if="isClearingCache" :size="12" class="spin" />
+          <Trash2 v-else :size="12" />
+          <span>Clear cache</span>
+        </button>
       </div>
     </div>
 
@@ -67,10 +79,11 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
-import { Search, Layers } from 'lucide-vue-next'
+import { Search, Layers, Trash2, Loader2 } from 'lucide-vue-next'
 import type { ChunkMeta } from '../types'
 import SubtitleGroup from './SubtitleGroup.vue'
 import { useVideoPlayer } from '../composables/useVideoPlayer'
+import { useProject } from '../composables/useProject'
 
 const props = defineProps<{
   chunks: ChunkMeta[]
@@ -78,6 +91,22 @@ const props = defineProps<{
 }>()
 
 const { currentTime, isPlaying } = useVideoPlayer()
+const { isAudioProcessing, isClearingCache, clearCache } = useProject()
+
+async function handleClearCache() {
+  if (!props.projectId || isAudioProcessing.value || isClearingCache.value) return
+  if (!confirm('Are you sure you want to clear cache? This will delete all temporary files and generated TTS audio in temp/ and tts/.')) {
+    return
+  }
+  try {
+    const res = await clearCache()
+    if (res) {
+      console.log(`Cache cleared: ${res.deleted_files} files deleted (${(res.freed_bytes / (1024 * 1024)).toFixed(1)} MB freed)`)
+    }
+  } catch (err: any) {
+    alert(`Failed to clear cache: ${err?.message || err}`)
+  }
+}
 
 const searchQuery = ref('')
 const autoScrollEnabled = ref(true)
@@ -447,6 +476,25 @@ onUnmounted(() => {
   .btn-sm {
     padding: 4px 10px;
     font-size: 11px;
+  }
+
+  .clear-cache-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text-muted);
+    transition: all 0.15s ease;
+
+    &:hover:not(:disabled) {
+      color: #ef4444;
+      border-color: rgba(239, 68, 68, 0.4);
+      background: rgba(239, 68, 68, 0.08);
+    }
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
   }
 }
 

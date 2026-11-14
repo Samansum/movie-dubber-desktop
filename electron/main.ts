@@ -1,7 +1,39 @@
-import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, protocol } from 'electron'
 import path from 'path'
+import fs from 'fs'
+import { Readable } from 'stream'
 import { spawn, ChildProcess } from 'child_process'
 import http from 'http'
+import { pathToFileURL } from 'url'
+
+const MEDIA_MIME_TYPES: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.mkv': 'video/webm',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.avi': 'video/x-msvideo',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
+  '.m4a': 'audio/mp4'
+}
+
+// Register privileged custom media scheme for zero-latency, direct-from-disk streaming
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      bypassCSP: true,
+      corsEnabled: true
+    }
+  }
+])
 
 let mainWindow: BrowserWindow | null = null
 let pythonProcess: ChildProcess | null = null
@@ -211,6 +243,68 @@ ipcMain.handle('sidecar:get-port', () => {
 })
 
 app.whenReady().then(async () => {
+  // Direct-from-disk streaming protocol handler with HTTP 206 Range support for video/audio seeking
+  protocol.handle('media', (request) => {
+    try {
+      const url = new URL(request.url)
+      let filePath = decodeURIComponent(url.pathname)
+      if (process.platform === 'win32') {
+        if (/^\/[a-zA-Z]:/.test(filePath)) {
+          filePath = filePath.slice(1)
+        }
+      }
+      filePath = path.normalize(filePath)
+
+      if (!fs.existsSync(filePath)) {
+        return new Response('Media file not found', { status: 404 })
+      }
+
+      const stat = fs.statSync(filePath)
+      const fileSize = stat.size
+      const ext = path.extname(filePath).toLowerCase()
+      const mimeType = MEDIA_MIME_TYPES[ext] || 'application/octet-stream'
+      const rangeHeader = request.headers.get('range')
+
+      if (rangeHeader) {
+        // Parse range: e.g. "bytes=12345-" or "bytes=12345-67890"
+        const match = rangeHeader.match(/bytes=(\d+)-(\d*)/)
+        if (match) {
+          const start = parseInt(match[1], 10)
+          const end = match[2] ? parseInt(match[2], 10) : fileSize - 1
+          const chunkEnd = Math.min(end, fileSize - 1)
+          const chunkSize = Math.max(0, chunkEnd - start + 1)
+
+          const stream = fs.createReadStream(filePath, { start, end: chunkEnd })
+          return new Response(Readable.toWeb(stream) as any, {
+            status: 206,
+            headers: {
+              'Content-Range': `bytes ${start}-${chunkEnd}/${fileSize}`,
+              'Accept-Ranges': 'bytes',
+              'Content-Length': String(chunkSize),
+              'Content-Type': mimeType,
+              'Access-Control-Allow-Origin': '*'
+            }
+          })
+        }
+      }
+
+      // Default stream with Accept-Ranges
+      const stream = fs.createReadStream(filePath)
+      return new Response(Readable.toWeb(stream) as any, {
+        status: 200,
+        headers: {
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(fileSize),
+          'Content-Type': mimeType,
+          'Access-Control-Allow-Origin': '*'
+        }
+      })
+    } catch (err) {
+      console.error('[Protocol media] Error handling request:', err)
+      return new Response('Error loading media', { status: 500 })
+    }
+  })
+
   await startPythonSidecar()
   await createWindow()
 

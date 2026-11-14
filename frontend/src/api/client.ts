@@ -161,8 +161,24 @@ export const api = {
     return data.exported_file
   },
 
+  async clearCache(projectId: string): Promise<{ success: boolean; project_id: string; deleted_files: number; freed_bytes: number }> {
+    const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/clear-cache`, {
+      method: 'POST'
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      throw new Error(err.detail || 'Failed to clear cache')
+    }
+    return res.json()
+  },
+
   getMediaStreamUrl(filePath: string): string {
     if (!filePath) return ''
+    // In Electron, stream directly from disk via native media protocol for zero backend latency and no freezing
+    if (typeof window !== 'undefined' && (window as any).electronAPI?.isElectron) {
+      const normalized = filePath.replace(/\\/g, '/')
+      return `media://local/${encodeURI(normalized)}`
+    }
     return `${BASE_URL}/api/media/stream?path=${encodeURIComponent(filePath)}`
   }
 }

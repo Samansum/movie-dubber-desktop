@@ -2,8 +2,13 @@ import os
 import sys
 import subprocess
 import tempfile
+import concurrent.futures
 from pathlib import Path
 from typing import List, Dict, Any, Optional
+import numpy as np
+import soundfile as sf
+import torch
+import torchaudio.functional as F
 from pydub import AudioSegment
 from backend.pipeline.tts_engine import (
     generate_tts_audio,
@@ -17,12 +22,12 @@ from backend.pipeline.gemini_transcriber import (
     fix_srt_entry_timestamps
 )
 
-MAX_SPEEDUP = 1.4
+MAX_SPEEDUP = 1.75
 
 def adjust_audio_tempo(input_file: str, output_file: str, speed: float) -> str:
     """
     Adjusts audio tempo (pitch-preserving) using ffmpeg atempo filter.
-    Chains atempo filters if speed > 2.0 (atempo supports 0.5-2.0 per filter).
+    Standardizes output directly to 44.1kHz stereo PCM WAV.
     """
     speed = max(1.0, min(MAX_SPEEDUP, speed))
     if abs(speed - 1.0) < 0.01:
@@ -37,9 +42,10 @@ def adjust_audio_tempo(input_file: str, output_file: str, speed: float) -> str:
 
     cmd = [
         "ffmpeg", "-y",
-        "-threads", "2",
         "-i", input_file,
         "-filter:a", atempo,
+        "-ar", "44100",
+        "-ac", "2",
         "-vn",
         output_file
     ]
@@ -48,6 +54,39 @@ def adjust_audio_tempo(input_file: str, output_file: str, speed: float) -> str:
         kwargs["creationflags"] = subprocess.BELOW_NORMAL_PRIORITY_CLASS
     subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, **kwargs)
     return output_file
+
+def _load_audio_samples(file_path: str, target_sr: int = 44100) -> Optional[np.ndarray]:
+    """Loads an audio file into a 2D float32 numpy array (samples, 2) at target_sr."""
+    if not os.path.exists(file_path) or os.path.getsize(file_path) <= 100:
+        return None
+    try:
+        samples, in_sr = sf.read(file_path, dtype='float32')
+    except Exception:
+        try:
+            audio_seg = AudioSegment.from_file(file_path)
+            raw = np.array(audio_seg.get_array_of_samples(), dtype=np.float32) / 32768.0
+            if audio_seg.channels == 2:
+                samples = raw.reshape((-1, 2))
+            else:
+                samples = np.column_stack([raw, raw])
+            in_sr = audio_seg.frame_rate
+        except Exception:
+            return None
+
+    if samples.ndim == 1:
+        samples = np.column_stack([samples, samples])
+    elif samples.shape[1] == 1:
+        samples = np.column_stack([samples[:, 0], samples[:, 0]])
+
+    if in_sr != target_sr:
+        try:
+            tensor = torch.from_numpy(samples.T)
+            resampled = F.resample(tensor, in_sr, target_sr)
+            samples = resampled.numpy().T
+        except Exception:
+            pass
+
+    return samples
 
 def _parse_ms(val: Any) -> Optional[int]:
     if val is None:
@@ -258,12 +297,10 @@ def build_chunk_dubbed_audio(
                 custom_female=female_voice
             )
 
-    # Phase 4: Create blank canvas matching exact chunk duration
-    target_duration_ms = max(1000, int(round(chunk_duration_sec * 1000)))
-    canvas = AudioSegment.silent(duration=target_duration_ms, frame_rate=44100)
+    # Phase 4: Identify entries needing tempo adjustment and run them in parallel across CPU cores
+    tempo_tasks = []
+    entry_audio_map = {}
 
-    # Phase 5: Embed every single entry into canvas slot
-    embedded_count = 0
     for idx, entry in enumerate(sorted_entries):
         raw_id = entry.get("id")
         entry_id = int(raw_id) if raw_id is not None and str(raw_id).isdigit() else (idx + 1)
@@ -274,77 +311,60 @@ def build_chunk_dubbed_audio(
         start_ms = _get_entry_start_ms(entry)
         end_ms = _get_entry_end_ms(entry, start_ms)
         slot_ms = max(100, end_ms - start_ms)
-        voice_profile = entry.get("voice_profile", "Male")
-
         entry_tts_path = os.path.join(tts_dir, f"chunk_{chunk_index}_entry_{entry_id}.mp3")
 
-        # Double check: ensure TTS file exists and has valid audio
-        if not is_entry_audio_valid_and_current(entry_tts_path, voice_profile, text):
-            print(f"[Embed Safety] Generating missing audio for chunk {chunk_index} entry {entry_id} before embedding...")
-            generate_tts_audio(
-                text=text,
-                output_path=entry_tts_path,
-                voice_profile=voice_profile,
-                custom_male=male_voice,
-                custom_female=female_voice
-            )
-
-        # Load entry audio, with automatic fallback and regeneration if corrupted
-        try:
-            audio_seg = AudioSegment.from_file(entry_tts_path)
-        except Exception as e:
-            print(f"[Audio Load] Error loading TTS audio for entry {entry_id} ({entry_tts_path}): {e}. Regenerating...")
-            try:
-                generate_tts_audio(
-                    text=text,
-                    output_path=entry_tts_path,
-                    voice_profile=voice_profile,
-                    custom_male=male_voice,
-                    custom_female=female_voice
-                )
-                audio_seg = AudioSegment.from_file(entry_tts_path)
-            except Exception as e2:
-                print(f"[Audio Error] Unrecoverable audio for entry {entry_id}: {e2}. Using silent slot.")
-                audio_seg = AudioSegment.silent(duration=min(slot_ms, 500), frame_rate=44100)
-
-        audio_len_ms = len(audio_seg)
-        if audio_len_ms <= 0:
-            audio_seg = AudioSegment.silent(duration=min(slot_ms, 500), frame_rate=44100)
-            audio_len_ms = len(audio_seg)
-
-        # Speed up if audio length exceeds slot duration
+        audio_len_ms = get_audio_duration_ms(entry_tts_path)
         if slot_ms < audio_len_ms:
-            speed_ratio = audio_len_ms / float(slot_ms)
-            speed_ratio = min(MAX_SPEEDUP, speed_ratio)
-
+            speed_ratio = min(MAX_SPEEDUP, audio_len_ms / float(slot_ms))
             adjusted_path = os.path.join(temp_dir, f"adj_chunk_{chunk_index}_entry_{entry_id}.wav")
+            tempo_tasks.append((entry_tts_path, adjusted_path, speed_ratio))
+            entry_audio_map[idx] = adjusted_path
+        else:
+            entry_audio_map[idx] = entry_tts_path
+
+    # Run all tempo adjustments concurrently across available CPU threads
+    if tempo_tasks:
+        workers = min(16, max(4, (os.cpu_count() or 4) * 2))
+        def _do_tempo_adjust(task_info):
+            src, dst, ratio = task_info
             try:
-                adjust_audio_tempo(entry_tts_path, adjusted_path, speed_ratio)
-                if os.path.exists(adjusted_path) and os.path.getsize(adjusted_path) > 100:
-                    audio_seg = AudioSegment.from_file(adjusted_path)
+                adjust_audio_tempo(src, dst, ratio)
             except Exception as e:
-                print(f"Tempo adjustment failed for entry {entry_id}, using original: {e}")
+                print(f"[Tempo Error] {src} -> {e}")
 
-        # Clamp start_ms within target duration bounds
-        pos = max(0, min(start_ms, target_duration_ms - 50))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+            list(executor.map(_do_tempo_adjust, tempo_tasks))
 
-        # Extend canvas temporarily if audio segment extends past current canvas length
-        entry_end = pos + len(audio_seg)
-        if entry_end > len(canvas):
-            extension = entry_end - len(canvas)
-            canvas = canvas + AudioSegment.silent(duration=extension, frame_rate=44100)
+    # Phase 5: High-speed, zero-copy numpy canvas assembly (runs in milliseconds without GIL lock)
+    sr = 44100
+    total_samples = max(sr, int(round(chunk_duration_sec * sr)))
+    canvas = np.zeros((total_samples, 2), dtype=np.float32)
+    embedded_count = 0
 
-        # Overlay entry audio at start_ms
-        canvas = canvas.overlay(audio_seg, position=pos)
-        embedded_count += 1
+    for idx, entry in enumerate(sorted_entries):
+        audio_path = entry_audio_map.get(idx)
+        if not audio_path or not os.path.exists(audio_path):
+            continue
 
-    # Phase 6: Ensure canvas duration matches chunk duration exactly so no drift occurs when concatenating chunks
-    if len(canvas) > target_duration_ms:
-        canvas = canvas[:target_duration_ms]
-    elif len(canvas) < target_duration_ms:
-        canvas = canvas + AudioSegment.silent(duration=target_duration_ms - len(canvas), frame_rate=44100)
+        samples = _load_audio_samples(audio_path, target_sr=sr)
+        if samples is None or len(samples) == 0:
+            continue
 
-    # Export full chunk dubbed audio
-    canvas.export(output_dubbed_path, format="wav")
-    print(f"[OK] Chunk {chunk_index} dubbed audio saved to {output_dubbed_path} ({len(canvas)}ms) with {embedded_count}/{len(sorted_entries)} entries embedded.")
+        start_ms = _get_entry_start_ms(entry)
+        start_sample = max(0, int(round(start_ms * sr / 1000.0)))
+        if start_sample >= total_samples:
+            continue
+
+        end_sample = min(total_samples, start_sample + len(samples))
+        chunk_len = end_sample - start_sample
+        if chunk_len > 0:
+            canvas[start_sample:end_sample] += samples[:chunk_len]
+            embedded_count += 1
+
+    # Saturated clip to [-1.0, 1.0] to prevent clipping distortion
+    np.clip(canvas, -1.0, 1.0, out=canvas)
+
+    # Phase 6: Export full chunk dubbed audio directly via soundfile
+    sf.write(output_dubbed_path, canvas, sr, subtype='PCM_16')
+    print(f"[OK] Chunk {chunk_index} dubbed audio saved to {output_dubbed_path} ({len(canvas)/sr:.2f}s) with {embedded_count}/{len(sorted_entries)} entries embedded.")
     return output_dubbed_path

@@ -5,9 +5,22 @@ import type { Project, ProjectSummary, SrtEntry } from '../types'
 const currentProject = ref<Project | null>(null)
 const projectList = ref<ProjectSummary[]>([])
 const isLoading = ref<boolean>(false)
+const isClearingCache = ref<boolean>(false)
 const statusMessage = ref<string>('')
 const errorMessage = ref<string | null>(null)
 const activeChunkIndex = ref<number>(0)
+
+const isAudioProcessing = computed<boolean>(() => {
+  if (isClearingCache.value) return true
+  if (isLoading.value) return true
+  const proj = currentProject.value
+  if (!proj) return false
+  if (proj.is_extracting_background) return true
+  if (proj.chunks?.some(c => c.isGeneratingAudio || c.entries?.some(e => e.loading))) {
+    return true
+  }
+  return false
+})
 
 let bgPollTimer: any = null
 
@@ -238,10 +251,30 @@ export function useProject() {
     }
   }
 
+  async function clearCache() {
+    if (!currentProject.value) return
+    if (isAudioProcessing.value && !isClearingCache.value) {
+      throw new Error('Cannot clear cache while audio processing is in progress')
+    }
+    isClearingCache.value = true
+    errorMessage.value = null
+    try {
+      const res = await api.clearCache(currentProject.value.id)
+      return res
+    } catch (err: any) {
+      errorMessage.value = err.message || 'Failed to clear cache'
+      throw err
+    } finally {
+      isClearingCache.value = false
+    }
+  }
+
   return {
     currentProject,
     projectList,
     isLoading,
+    isClearingCache,
+    isAudioProcessing,
     statusMessage,
     errorMessage,
     activeChunkIndex,
@@ -253,6 +286,7 @@ export function useProject() {
     regenerateSubtitle,
     generateChunkAudio,
     regenerateEntryAudio,
+    clearCache,
     exportVideo,
     retryBackgroundExtraction
   }
