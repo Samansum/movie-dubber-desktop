@@ -208,12 +208,14 @@ class ProjectManager:
                     self._bg_status[project_id]["message"] = msg
 
         has_all_chunks = (len(chunk_paths) == len(chunks_meta) and len(chunk_paths) > 0)
+        chunk_durations = [float(c.get("duration", 0.0)) for c in chunks_meta] if has_all_chunks else None
         extract_background_audio(
             input_audio_or_video_path=input_source,
             output_background_wav_path=str(bg_path),
             output_no_background_wav_path=str(no_bg_path),
             temp_dir=str(project_dir / "temp"),
             chunk_paths=chunk_paths if has_all_chunks else None,
+            chunk_durations=chunk_durations,
             progress_callback=_on_progress
         )
 
@@ -233,7 +235,9 @@ class ProjectManager:
                             "-ss", f"{start_t:.3f}",
                             "-t", f"{dur:.3f}",
                             "-i", str(no_bg_path),
-                            "-c", "copy",
+                            "-c:a", "pcm_s16le",
+                            "-ar", "44100",
+                            "-ac", "2",
                             str(chunk_no_bg)
                         ]
                         try:
@@ -545,7 +549,9 @@ class ProjectManager:
                         "-ss", f"{start_t:.3f}",
                         "-t", f"{dur:.3f}",
                         "-i", str(no_bg_full),
-                        "-c", "copy",
+                        "-c:a", "pcm_s16le",
+                        "-ar", "44100",
+                        "-ac", "2",
                         str(no_bg_chunk_path)
                     ]
                     try:

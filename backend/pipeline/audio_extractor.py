@@ -148,7 +148,7 @@ def chunk_audio_at_silence(
 
         split_points.append(total_duration)
 
-    # Now extract the chunks using ffmpeg
+    # Now extract the chunks using ffmpeg (sample-accurate 44.1kHz PCM WAV cutting to ensure zero drift)
     chunks_metadata = []
     for i in range(len(split_points) - 1):
         start_t = split_points[i]
@@ -160,9 +160,11 @@ def chunk_audio_at_silence(
         cmd = [
             "ffmpeg", "-y",
             "-ss", f"{start_t:.3f}",
-            "-to", f"{end_t:.3f}",
+            "-t", f"{duration:.3f}",
             "-i", wav_path,
-            "-c", "copy",
+            "-c:a", "pcm_s16le",
+            "-ar", "44100",
+            "-ac", "2",
             chunk_path
         ]
         _run_cmd(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
@@ -262,8 +264,8 @@ def _find_chunk_vocals(batch_out_dir: str, chunk_file: str) -> Optional[str]:
                 return os.path.join(root, f)
     return None
 
-def _convert_to_pcm(input_wav: str, output_wav: str) -> None:
-    """Standardizes audio as 44.1kHz 16-bit stereo PCM WAV."""
+def _convert_to_pcm(input_wav: str, output_wav: str, max_duration: Optional[float] = None) -> None:
+    """Standardizes audio as 44.1kHz 16-bit stereo PCM WAV, optionally trimmed to exact max_duration."""
     out_dir = os.path.dirname(output_wav)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
@@ -271,11 +273,15 @@ def _convert_to_pcm(input_wav: str, output_wav: str) -> None:
         "ffmpeg", "-y",
         "-threads", "2",
         "-i", input_wav,
+    ]
+    if max_duration is not None and max_duration > 0:
+        cmd.extend(["-t", f"{max_duration:.3f}"])
+    cmd.extend([
         "-acodec", "pcm_s16le",
         "-ar", "44100",
         "-ac", "2",
         output_wav
-    ]
+    ])
     _run_cmd(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
 
 def slice_audio_file(input_wav: str, slice_dir: str, slice_duration: float = 600.0) -> List[str]:
@@ -314,6 +320,7 @@ def extract_background_audio(
     output_no_background_wav_path: Optional[str] = None,
     temp_dir: Optional[str] = None,
     chunk_paths: Optional[List[str]] = None,
+    chunk_durations: Optional[List[float]] = None,
     progress_callback: Optional[Any] = None,
     max_chunk_sec: float = 600.0,
     batch_size: int = 4
@@ -409,16 +416,17 @@ def extract_background_audio(
             if not no_vocals_file or not os.path.exists(no_vocals_file):
                 raise FileNotFoundError(f"Demucs failed to produce no_vocals.wav in {demucs_out_dir}")
 
-            _convert_to_pcm(no_vocals_file, output_background_wav_path)
+            single_dur = chunk_durations[0] if (chunk_durations and len(chunk_durations) > 0) else None
+            _convert_to_pcm(no_vocals_file, output_background_wav_path, max_duration=single_dur)
 
             vocals_file = _find_chunk_vocals(demucs_out_dir, chunk_file)
             if vocals_file and os.path.exists(vocals_file):
                 if output_no_background_wav_path:
-                    _convert_to_pcm(vocals_file, output_no_background_wav_path)
+                    _convert_to_pcm(vocals_file, output_no_background_wav_path, max_duration=single_dur)
                     print(f"[Demucs] Successfully generated audio without background file: {output_no_background_wav_path}")
                 if chunk_paths and len(chunk_paths) == 1:
                     chunk_no_bg = os.path.join(os.path.dirname(chunk_file), f"{Path(chunk_file).stem}_no_bg.wav")
-                    _convert_to_pcm(vocals_file, chunk_no_bg)
+                    _convert_to_pcm(vocals_file, chunk_no_bg, max_duration=single_dur)
             else:
                 print(f"[Demucs] Warning: Demucs did not produce vocals.wav in {demucs_out_dir}")
 
@@ -493,14 +501,15 @@ def extract_background_audio(
                 if not no_vocals or not os.path.exists(no_vocals):
                     raise FileNotFoundError(f"Could not find no_vocals.wav for chunk {chunk_stem} in {batch_out_dir}")
 
-                _convert_to_pcm(no_vocals, bg_out_file)
+                item_dur = chunk_durations[idx] if (chunk_durations and idx < len(chunk_durations)) else None
+                _convert_to_pcm(no_vocals, bg_out_file, max_duration=item_dur)
 
                 vocals = _find_chunk_vocals(batch_out_dir, chunk_file)
                 if vocals and os.path.exists(vocals):
-                    _convert_to_pcm(vocals, no_bg_out_file)
+                    _convert_to_pcm(vocals, no_bg_out_file, max_duration=item_dur)
                     if chunk_paths and len(chunk_paths) == total_chunks:
                         chunk_no_bg = os.path.join(os.path.dirname(chunk_file), f"{chunk_stem}_no_bg.wav")
-                        _convert_to_pcm(vocals, chunk_no_bg)
+                        _convert_to_pcm(vocals, chunk_no_bg, max_duration=item_dur)
                 else:
                     print(f"[Demucs] Warning: Could not find vocals.wav for chunk {chunk_stem} in {batch_out_dir}")
 

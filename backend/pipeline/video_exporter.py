@@ -72,12 +72,13 @@ def export_final_video(
             "-i", original_video_path,
             "-i", full_dubbed_audio_path,
             "-i", background_audio_path,
-            "-filter_complex", "[1:a][2:a]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.98[aout]",
+            "-filter_complex", "[1:a][2:a]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.98[aout]",
             "-map", "0:v:0",
             "-map", "[aout]",
             "-c:v", "copy",
             "-c:a", "aac",
             "-b:a", "192k",
+            "-shortest",
             final_output_path
         ]
     else:
@@ -92,6 +93,7 @@ def export_final_video(
             "-c:v", "copy",
             "-c:a", "aac",
             "-b:a", "192k",
+            "-shortest",
             final_output_path
         ]
 
