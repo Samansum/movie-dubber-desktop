@@ -327,44 +327,8 @@ def _is_429_error(err: Exception) -> bool:
     )
 
 
-def fix_srt_timestamp(t: pysrt.SubRipTime) -> pysrt.SubRipTime:
-    """If Gemini mistakenly put minutes in the hours position, shift down."""
-    if t.hours > 0:
-        return pysrt.SubRipTime(
-            hours=0, minutes=t.hours, seconds=t.minutes, milliseconds=t.milliseconds,
-        )
-    return t
-
-
-def fix_srt_durations(content: str) -> str:
-    """If an entry's end <= start, set end to the next entry's start (or fallback +1000ms)."""
-    try:
-        subs = pysrt.SubRipFile.from_string(content)
-    except Exception as e:
-        print(f"pysrt parse warning in fix_srt_durations: {e}")
-        return content
-
-    for i, sub in enumerate(subs):
-        start = sub.start.ordinal
-        end = sub.end.ordinal
-        if end > start:
-            continue
-
-        next_start = subs[i + 1].start.ordinal if i + 1 < len(subs) else None
-
-        if next_start is not None and next_start > start:
-            new_end = next_start
-        else:
-            new_end = start + MIN_DURATION_MS
-
-        print(f"Subtitle {sub.index}: end <= start, end adjusted to {pysrt.SubRipTime.from_ordinal(new_end)}")
-        sub.end = pysrt.SubRipTime.from_ordinal(new_end)
-
-    return "\n".join(str(sub) for sub in subs)
-
-
 def fix_srt_timestamps(content: str) -> str:
-    """Fix timestamps using pysrt logic and normalize format."""
+    """Normalize timestamps format to standard HH:MM:SS,mmm --> HH:MM:SS,mmm."""
     def normalize_timestamp(ts: str) -> str:
         ts = ts.strip()
         # Convert colon-separated ms to comma: 00:00:01:500 -> 00:00:01,500
@@ -383,12 +347,7 @@ def fix_srt_timestamps(content: str) -> str:
             parts.insert(0, '00')
 
         hh, mm, ss = [int(p) for p in parts]
-
-        # Apply pysrt-style fix: if hours > 0, shift down
-        t = pysrt.SubRipTime(hours=hh, minutes=mm, seconds=ss, milliseconds=int(ms))
-        t = fix_srt_timestamp(t)
-
-        return f"{t.hours:02}:{t.minutes:02}:{t.seconds:02},{t.milliseconds:03}"
+        return f"{hh:02}:{mm:02}:{ss:02},{int(ms):03}"
 
     def fix_timestamp_line(match):
         start = normalize_timestamp(match.group(1))
@@ -396,7 +355,7 @@ def fix_srt_timestamps(content: str) -> str:
         return f"{start} --> {end}"
 
     content = re.sub(r'([\d:,]+)\s*-->\s*([\d:,]+)', fix_timestamp_line, content)
-    return fix_srt_durations(content)
+    return content
 
 
 def fix_srt_blank_lines(content: str) -> str:
@@ -421,6 +380,16 @@ def clean_srt_output(raw_text: str) -> str:
     text = fix_srt_timestamps(text)
     text = fix_srt_blank_lines(text)
     text = clean_srt_text(text)
+
+    # Parse and apply full sequential timestamp rules before returning
+    try:
+        entries = parse_srt(text)
+        if entries:
+            entries = fix_srt_entry_timestamps(entries)
+            text = format_srt(entries)
+    except Exception as e:
+        print(f"Warning in clean_srt_output applying fix_srt_entry_timestamps: {e}")
+
     return text.strip()
 
 
@@ -494,31 +463,6 @@ def parse_srt(srt_text: str, default_voice: str = "Male") -> List[Dict[str, Any]
         start_ms = srt_time_to_ms(start_str)
         end_ms = srt_time_to_ms(end_str)
 
-        # Guard against MM/SS swapped timestamps from Gemini transcription
-        if ":" in start_str:
-            parts_s = start_str.replace(".", ",").split(":")
-            if len(parts_s) == 3 and int(parts_s[1]) > 0 and int(parts_s[2].split(",")[0]) == 0:
-                h, m = int(parts_s[0]), int(parts_s[1])
-                ms = int(parts_s[2].split(",")[1]) if len(parts_s[2].split(",")) > 1 else 0
-                swapped = (h * 3600 + m) * 1000 + ms
-                if swapped < start_ms:
-                    start_ms = swapped
-                    start_str = ms_to_srt_time(start_ms)
-
-        if ":" in end_str:
-            parts_e = end_str.replace(".", ",").split(":")
-            if len(parts_e) == 3 and int(parts_e[1]) > 0 and int(parts_e[2].split(",")[0]) == 0:
-                h, m = int(parts_e[0]), int(parts_e[1])
-                ms = int(parts_e[2].split(",")[1]) if len(parts_e[2].split(",")) > 1 else 0
-                swapped = (h * 3600 + m) * 1000 + ms
-                if start_ms < swapped:
-                    end_ms = swapped
-                    end_str = ms_to_srt_time(end_ms)
-
-        if end_ms <= start_ms or (end_ms - start_ms) > 15000:
-            end_ms = start_ms + MIN_DURATION_MS
-            end_str = ms_to_srt_time(end_ms)
-
         # Detect gender from SRT text tags: [F] for Female, [M] for Male
         m = re.search(r'\[([MFmf])\]', text)
         if m:
@@ -552,14 +496,16 @@ def _parse_ms(val: Any) -> Optional[int]:
 def fix_srt_entry_timestamps(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     Validates and fixes SRT entry timestamps according to sequential constraints:
-    1. If start time of an entry is smaller than end time of previous entry,
-       update the start time to end time of previous entry.
-    2. If start time of entry is bigger than start time of next entry,
-       set the start time to same as end time of its previous entry.
-    3. If end time of an entry is smaller than its start time,
-       use next entry start time as end time.
-    4. If end time of entry is bigger than start time of next entry,
-       cap it to start time of next entry.
+    1. If start time of current entry is smaller than end time of previous entry,
+       set start time = end time of previous entry.
+    2. If start time of current entry is bigger than its end time,
+       change start time = end time of previous entry (or 0 if first entry).
+    3. If end time is smaller than start time,
+       set end time = start time of next entry.
+    4. If end time of current entry is bigger than next entry start time,
+       set value of the end time = next entry start time.
+    5. If end time is smaller than start time and it's the last entry in srt,
+       set end time 2.5 seconds bigger than start time.
     """
     if not entries:
         return []
@@ -576,46 +522,52 @@ def fix_srt_entry_timestamps(entries: List[Dict[str, Any]]) -> List[Dict[str, An
         e_ms = _parse_ms(entry.get("end_ms"))
         if e_ms is None and entry.get("end"):
             e_ms = srt_time_to_ms(str(entry["end"]))
-        entry["end_ms"] = e_ms if e_ms is not None else (entry["start_ms"] + 1500)
+        if e_ms is None:
+            e_ms = entry["start_ms"] + 2500
+        entry["end_ms"] = e_ms
 
-    # Apply the 4 rules iteratively until all dependencies converge (up to 5 passes)
-    for _ in range(5):
+    # Apply the 5 rules iteratively until all dependencies converge (up to 10 passes)
+    for _ in range(10):
         changed = False
 
-        # Phase 1: Fix start times (Rules 1 & 2)
         for i in range(len(fixed)):
             prev_entry = fixed[i - 1] if i > 0 else None
             next_entry = fixed[i + 1] if i < len(fixed) - 1 else None
-            orig_s = fixed[i]["start_ms"]
 
-            # 1. If start time of an entry is smaller than end time of previous entry, update the start time to end time of previous entry.
+            orig_s = fixed[i]["start_ms"]
+            orig_e = fixed[i]["end_ms"]
+
+            # 1. If start time of current entry is smaller than end time of previous entry.
+            #    set start time = end time of previous entry.
             if prev_entry is not None and fixed[i]["start_ms"] < prev_entry["end_ms"]:
                 fixed[i]["start_ms"] = prev_entry["end_ms"]
 
-            # 2. If start time of entry is bigger than start time of next entry, set the start time to same as end time of its previous entry.
-            if next_entry is not None and fixed[i]["start_ms"] > next_entry["start_ms"]:
+            # 2. If start time of current entry is bigger than its end time change,
+            #    start time = end time of previous entry.
+            if fixed[i]["start_ms"] > fixed[i]["end_ms"]:
                 fixed[i]["start_ms"] = prev_entry["end_ms"] if prev_entry is not None else 0
 
-            if fixed[i]["start_ms"] != orig_s:
-                changed = True
-
-        # Phase 2: Fix end times (Rules 3 & 4)
-        for i in range(len(fixed)):
-            next_entry = fixed[i + 1] if i < len(fixed) - 1 else None
-            orig_e = fixed[i]["end_ms"]
-
-            # 3. If end time of an entry is smaller than its start time, use next entry start time as end time.
-            if fixed[i]["end_ms"] < fixed[i]["start_ms"]:
-                if next_entry is not None:
-                    fixed[i]["end_ms"] = next_entry["start_ms"]
+            # 3. If end time is smaller than start time, set end time = start time of next entry.
+            # 5. If end time is smaller than start time and its the last entry in srt,
+            #    set end time 2.5 seconds bigger than start time.
+            if fixed[i]["end_ms"] <= fixed[i]["start_ms"]:
+                if next_entry is None:
+                    # Rule 5
+                    fixed[i]["end_ms"] = fixed[i]["start_ms"] + 2500
                 else:
-                    fixed[i]["end_ms"] = fixed[i]["start_ms"] + 1000
+                    # Rule 3
+                    if next_entry["start_ms"] > fixed[i]["start_ms"]:
+                        fixed[i]["end_ms"] = next_entry["start_ms"]
+                    else:
+                        fixed[i]["end_ms"] = fixed[i]["start_ms"] + 2500
 
-            # 4. If end time of entry is bigger than start time of next entry, cap it to start time of next entry.
+            # 4. If end time of current entry is bigger than next entry start time,
+            #    set value of the end time = next entry start time.
             if next_entry is not None and fixed[i]["end_ms"] > next_entry["start_ms"]:
-                fixed[i]["end_ms"] = next_entry["start_ms"]
+                if next_entry["start_ms"] >= fixed[i]["start_ms"]:
+                    fixed[i]["end_ms"] = next_entry["start_ms"]
 
-            if fixed[i]["end_ms"] != orig_e:
+            if fixed[i]["start_ms"] != orig_s or fixed[i]["end_ms"] != orig_e:
                 changed = True
 
         if not changed:
