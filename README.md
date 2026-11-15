@@ -1,7 +1,7 @@
 # Video Dubber Studio
 
 A desktop application for AI video dubbing built with **Electron**, **Vue 3**, **Vite**, **TypeScript**, **SCSS**, and a **Python sidecar backend** (Litestar, Google GenAI Gemini, edge-tts, ffmpeg).
-
+![img.png](assets/img.png)
 ---
 
 ## 🌟 Key Features & Pipeline
