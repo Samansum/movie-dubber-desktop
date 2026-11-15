@@ -29,7 +29,6 @@ from pydantic import BaseModel
 from backend.config import get_settings, save_settings, AppSettings
 from backend.pipeline.project_manager import ProjectManager
 from backend.pipeline.video_exporter import export_final_video
-from backend.pipeline.tts_engine import is_entry_audio_valid_and_current
 
 pm = ProjectManager()
 
@@ -190,22 +189,13 @@ def export_project(project_id: str, data: ExportRequest) -> Dict[str, Any]:
         dubbed_paths = []
         for ch in project.get("chunks", []):
             idx = ch["chunk_index"]
-            dubbed_file = project_dir / "dubbed_chunks" / f"dubbed_chunk_{idx}.wav"
+            dubbed_filename = ch.get("dubbed_audio_filename") or f"dubbed_chunk_{idx}.wav"
+            dubbed_file = project_dir / "dubbed_chunks" / dubbed_filename
             
-            # Check if dubbed chunk file exists and whether all entries have valid, current audio
-            needs_generation = not dubbed_file.exists() or dubbed_file.stat().st_size == 0
-            if not needs_generation:
-                entries = ch.get("entries", [])
-                for e in entries:
-                    eid = e.get("id")
-                    if eid is not None:
-                        efile = project_dir / "tts" / f"chunk_{idx}_entry_{eid}.mp3"
-                        if not is_entry_audio_valid_and_current(str(efile), e.get("voice_profile", "Male"), e.get("text", "")):
-                            needs_generation = True
-                            break
-
-            if needs_generation:
-                print(f"Generating or completing dubbed audio for chunk {idx}...")
+            # If the srt group already has chunk audio, reuse it directly without running audio process again
+            has_chunk_audio = (ch.get("has_dubbed_audio") and dubbed_file.exists()) or (dubbed_file.exists() and dubbed_file.stat().st_size > 0)
+            if not has_chunk_audio:
+                print(f"Generating dubbed audio for chunk {idx}...")
                 pm.generate_chunk_audio(project_id, idx)
                 
             dubbed_paths.append(str(dubbed_file))
