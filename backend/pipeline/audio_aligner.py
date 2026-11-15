@@ -220,7 +220,8 @@ def build_chunk_dubbed_audio(
     male_voice: str = None,
     female_voice: str = None,
     force_tts: bool = False,
-    max_workers: int = 10
+    max_workers: int = 10,
+    gain_db: float = 10.0
 ) -> str:
     """
     Creates blank audio matching the exact chunk duration, then overlays synthesized SRT entries:
@@ -233,6 +234,7 @@ def build_chunk_dubbed_audio(
          - If slot >= audio_length: keep original speed.
          - Overlay on blank audio at start_ms without cutting off overlapping tails.
     - 5. Trims/pads canvas to the exact chunk duration so no cumulative audio drift occurs across chunks.
+    - 6. Boosts volume (+10 dB by default) with soft limiting to prevent harsh digital clipping.
     """
     os.makedirs(tts_dir, exist_ok=True)
     os.makedirs(os.path.dirname(output_dubbed_path), exist_ok=True)
@@ -361,10 +363,26 @@ def build_chunk_dubbed_audio(
             canvas[start_sample:end_sample] += samples[:chunk_len]
             embedded_count += 1
 
-    # Saturated clip to [-1.0, 1.0] to prevent clipping distortion
+    # Phase 6: Apply gain (+10 dB) so chunk audio is louder, with soft limiting to prevent harsh digital clipping
+    if gain_db != 0.0:
+        gain = 10.0 ** (gain_db / 20.0)
+        canvas *= gain
+
+    # Soft limiter / saturation to prevent harsh clipping distortion if peaks exceed headroom
+    # Values within [-0.85, 0.85] remain completely linear and untouched.
+    # High peaks are smoothly compressed into [-0.99, 0.99] using hyperbolic tangent.
+    threshold = 0.85
+    peak = float(np.max(np.abs(canvas))) if canvas.size > 0 else 0.0
+    if peak > threshold:
+        over_mask = np.abs(canvas) > threshold
+        signs = np.sign(canvas[over_mask])
+        excess = (np.abs(canvas[over_mask]) - threshold) / (1.0 - threshold + 1e-6)
+        canvas[over_mask] = signs * (threshold + (0.99 - threshold) * np.tanh(excess))
+
+    # Saturated clip to [-1.0, 1.0] as final safety bound
     np.clip(canvas, -1.0, 1.0, out=canvas)
 
-    # Phase 6: Export full chunk dubbed audio directly via soundfile
+    # Phase 7: Export full chunk dubbed audio directly via soundfile
     sf.write(output_dubbed_path, canvas, sr, subtype='PCM_16')
-    print(f"[OK] Chunk {chunk_index} dubbed audio saved to {output_dubbed_path} ({len(canvas)/sr:.2f}s) with {embedded_count}/{len(sorted_entries)} entries embedded.")
+    print(f"[OK] Chunk {chunk_index} dubbed audio saved to {output_dubbed_path} ({len(canvas)/sr:.2f}s, +{gain_db}dB) with {embedded_count}/{len(sorted_entries)} entries embedded.")
     return output_dubbed_path

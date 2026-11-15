@@ -20,6 +20,7 @@ class AppSettings(BaseModel):
     chunk_target_seconds: int = 420  # ~7 minutes
     silence_threshold_db: float = -30.0
     min_silence_duration: float = 0.5
+    chunk_audio_gain_db: float = 10.0
 
 def get_settings() -> AppSettings:
     settings = AppSettings()

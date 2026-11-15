@@ -654,7 +654,8 @@ class ProjectManager:
                 male_voice=settings.male_voice,
                 female_voice=settings.female_voice,
                 force_tts=force,
-                max_workers=max_workers
+                max_workers=max_workers,
+                gain_db=getattr(settings, "chunk_audio_gain_db", 10.0)
             )
 
             # Update chunk status in project.json under lock
