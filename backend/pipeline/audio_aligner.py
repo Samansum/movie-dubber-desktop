@@ -1,92 +1,40 @@
-import os
-import sys
-import subprocess
-import tempfile
 import concurrent.futures
-from pathlib import Path
+import os
+import wave
 from typing import List, Dict, Any, Optional
+
 import numpy as np
-import soundfile as sf
-import torch
-import torchaudio.functional as F
-from pydub import AudioSegment
+
 from backend.pipeline.tts_engine import (
-    generate_tts_audio,
+    SAMPLE_RATE,
+    decode_to_pcm,
+    find_ffmpeg,
     generate_batch_tts,
-    get_audio_duration_ms,
-    is_entry_audio_valid_and_current
+    generate_tts_audio,
+    is_entry_audio_valid_and_current,
 )
 from backend.pipeline.gemini_transcriber import (
-    srt_time_to_ms,
+    fix_srt_entry_timestamps,
     ms_to_srt_time,
-    fix_srt_entry_timestamps
+    srt_time_to_ms,
 )
 
 MAX_SPEEDUP = 1.75
 
+
 def adjust_audio_tempo(input_file: str, output_file: str, speed: float) -> str:
     """
-    Adjusts audio tempo (pitch-preserving) using ffmpeg atempo filter.
-    Standardizes output directly to 44.1kHz stereo PCM WAV.
+    Adjusts audio tempo (pitch-preserving) using ffmpeg atempo filter,
+    outputting 24kHz mono 16-bit raw PCM.
     """
     speed = max(1.0, min(MAX_SPEEDUP, speed))
     if abs(speed - 1.0) < 0.01:
         return input_file
 
-    os.makedirs(os.path.dirname(output_file), exist_ok=True)
-
-    if speed <= 2.0:
-        atempo = f"atempo={speed:.4f}"
-    else:
-        atempo = f"atempo=2.0,atempo={speed / 2.0:.4f}"
-
-    cmd = [
-        "ffmpeg", "-y",
-        "-i", input_file,
-        "-filter:a", atempo,
-        "-ar", "44100",
-        "-ac", "2",
-        "-vn",
-        output_file
-    ]
-    kwargs = {}
-    if sys.platform == "win32":
-        kwargs["creationflags"] = subprocess.BELOW_NORMAL_PRIORITY_CLASS
-    subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, **kwargs)
+    ffmpeg = find_ffmpeg()
+    decode_to_pcm(ffmpeg, input_file, output_file, speed=speed)
     return output_file
 
-def _load_audio_samples(file_path: str, target_sr: int = 44100) -> Optional[np.ndarray]:
-    """Loads an audio file into a 2D float32 numpy array (samples, 2) at target_sr."""
-    if not os.path.exists(file_path) or os.path.getsize(file_path) <= 100:
-        return None
-    try:
-        samples, in_sr = sf.read(file_path, dtype='float32')
-    except Exception:
-        try:
-            audio_seg = AudioSegment.from_file(file_path)
-            raw = np.array(audio_seg.get_array_of_samples(), dtype=np.float32) / 32768.0
-            if audio_seg.channels == 2:
-                samples = raw.reshape((-1, 2))
-            else:
-                samples = np.column_stack([raw, raw])
-            in_sr = audio_seg.frame_rate
-        except Exception:
-            return None
-
-    if samples.ndim == 1:
-        samples = np.column_stack([samples, samples])
-    elif samples.shape[1] == 1:
-        samples = np.column_stack([samples[:, 0], samples[:, 0]])
-
-    if in_sr != target_sr:
-        try:
-            tensor = torch.from_numpy(samples.T)
-            resampled = F.resample(tensor, in_sr, target_sr)
-            samples = resampled.numpy().T
-        except Exception:
-            pass
-
-    return samples
 
 def _parse_ms(val: Any) -> Optional[int]:
     if val is None:
@@ -96,6 +44,7 @@ def _parse_ms(val: Any) -> Optional[int]:
     except (ValueError, TypeError):
         return None
 
+
 def _get_entry_start_ms(entry: Dict[str, Any]) -> int:
     ms = _parse_ms(entry.get("start_ms"))
     if ms is not None and ms >= 0:
@@ -104,6 +53,7 @@ def _get_entry_start_ms(entry: Dict[str, Any]) -> int:
     if start_str:
         return max(0, srt_time_to_ms(str(start_str)))
     return 0
+
 
 def _get_entry_end_ms(entry: Dict[str, Any], start_ms: int) -> int:
     ms = _parse_ms(entry.get("end_ms"))
@@ -116,9 +66,10 @@ def _get_entry_end_ms(entry: Dict[str, Any], start_ms: int) -> int:
             return val
     return start_ms + 1000
 
+
 def sanitize_srt_entries(
     entries: List[Dict[str, Any]],
-    chunk_duration_sec: Optional[float] = None
+    chunk_duration_sec: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
     """
     Sanitizes and repairs SRT entries to fix Gemini transcription anomalies:
@@ -133,7 +84,7 @@ def sanitize_srt_entries(
     max_chunk_ms = int(round(chunk_duration_sec * 1000)) if chunk_duration_sec else 420000
     cleaned = []
 
-    for idx, e in enumerate(entries):
+    for e in entries:
         entry = dict(e)
         s_ms = _parse_ms(entry.get("start_ms"))
         if s_ms is None and entry.get("start"):
@@ -197,7 +148,7 @@ def sanitize_srt_entries(
                 cur["start_ms"] = prev_e["end_ms"] + 50
                 cur["end_ms"] = min(
                     cur["start_ms"] + 1500,
-                    next_e["start_ms"] - 50 if next_e["start_ms"] > cur["start_ms"] + 100 else cur["start_ms"] + 1000
+                    next_e["start_ms"] - 50 if next_e["start_ms"] > cur["start_ms"] + 100 else cur["start_ms"] + 1000,
                 )
                 cur["start"] = ms_to_srt_time(cur["start_ms"])
                 cur["end"] = ms_to_srt_time(cur["end_ms"])
@@ -207,8 +158,13 @@ def sanitize_srt_entries(
             cur["start"] = ms_to_srt_time(cur["start_ms"])
             cur["end"] = ms_to_srt_time(cur["end_ms"])
 
-    cleaned = fix_srt_entry_timestamps(cleaned)
-    return cleaned
+    return fix_srt_entry_timestamps(cleaned)
+
+
+def _entry_id_for(entry: Dict[str, Any], idx: int) -> int:
+    raw_id = entry.get("id")
+    return int(raw_id) if raw_id is not None and str(raw_id).isdigit() else (idx + 1)
+
 
 def build_chunk_dubbed_audio(
     chunk_index: int,
@@ -221,20 +177,18 @@ def build_chunk_dubbed_audio(
     female_voice: str = None,
     force_tts: bool = False,
     max_workers: int = 10,
-    gain_db: float = 10.0
+    gain_db: float = 10.0,
 ) -> str:
     """
-    Creates blank audio matching the exact chunk duration, then overlays synthesized SRT entries:
-    - 1. Sanitizes and repairs SRT timestamps (fixes MM/SS swaps and out-of-bounds times).
-    - 2. Pre-generates all entry audio in parallel using 5 worker threads (with 5 retries each).
-    - 3. Performs a post-batch validation to ensure not a single entry is missed.
-    - 4. Embeds each entry into the canvas at start_ms:
-         - Slot = end_ms - start_ms
-         - If slot < audio_length: speed up to fit (up to MAX_SPEEDUP 1.75x).
-         - If slot >= audio_length: keep original speed.
-         - Overlay on blank audio at start_ms without cutting off overlapping tails.
-    - 5. Trims/pads canvas to the exact chunk duration so no cumulative audio drift occurs across chunks.
-    - 6. Boosts volume (+10 dB by default) with soft limiting to prevent harsh digital clipping.
+    Creates blank audio matching the exact chunk duration, then overlays synthesized SRT entries
+    using the fast 24kHz raw-PCM pipeline inspired by Tools/srt-to-audio.py:
+    1. Sanitizes and repairs SRT timestamps.
+    2. Pre-generates missing/outdated entry MP3s and decodes them to 24kHz mono s16le PCM in parallel.
+    3. Ensures every cached entry also has an up-to-date PCM file (decoded in parallel).
+    4. Checks durations directly from PCM byte length (zero subprocesses) and runs parallel
+       ffmpeg atempo adjustments only for clips exceeding their subtitle slot (up to MAX_SPEEDUP).
+    5. Assembles the timeline via direct numpy int16 -> float32 array addition at 24kHz.
+    6. Applies gain_db (+10 dB by default) with soft tanh limiting and writes PCM_16 WAV via wave.
     """
     os.makedirs(tts_dir, exist_ok=True)
     os.makedirs(os.path.dirname(output_dubbed_path), exist_ok=True)
@@ -243,19 +197,23 @@ def build_chunk_dubbed_audio(
         temp_dir = os.path.join(os.path.dirname(output_dubbed_path), "temp")
     os.makedirs(temp_dir, exist_ok=True)
 
-    # Sanitize and sort entries by start_ms
+    ffmpeg = find_ffmpeg()
     sorted_entries = sanitize_srt_entries(srt_entries, chunk_duration_sec)
 
     # Phase 1: Collect tasks for missing or outdated audio files
     missing_tts_tasks = []
+    entry_paths: Dict[int, tuple[str, str]] = {}  # idx -> (mp3_path, pcm_path)
+
     for idx, entry in enumerate(sorted_entries):
-        raw_id = entry.get("id")
-        entry_id = int(raw_id) if raw_id is not None and str(raw_id).isdigit() else (idx + 1)
         text = (entry.get("text") or "").strip()
         if not text:
             continue
 
+        entry_id = _entry_id_for(entry, idx)
         entry_tts_path = os.path.join(tts_dir, f"chunk_{chunk_index}_entry_{entry_id}.mp3")
+        entry_pcm_path = os.path.join(temp_dir, f"chunk_{chunk_index}_entry_{entry_id}.pcm")
+        entry_paths[idx] = (entry_tts_path, entry_pcm_path)
+
         voice_profile = entry.get("voice_profile", "Male")
         is_current = is_entry_audio_valid_and_current(entry_tts_path, voice_profile, text)
 
@@ -265,95 +223,124 @@ def build_chunk_dubbed_audio(
                     os.remove(entry_tts_path)
                 except Exception:
                     pass
+            if os.path.exists(entry_pcm_path):
+                try:
+                    os.remove(entry_pcm_path)
+                except Exception:
+                    pass
 
             missing_tts_tasks.append({
                 "text": text,
                 "output_path": entry_tts_path,
+                "pcm_path": entry_pcm_path,
                 "voice_profile": voice_profile,
                 "custom_male": male_voice,
-                "custom_female": female_voice
+                "custom_female": female_voice,
             })
 
-    # Phase 2: Parallel TTS generation across 5 threads with 5 retries each
+    # Phase 2: Parallel TTS generation + immediate PCM decode
     if missing_tts_tasks:
         print(f"[SRT Group {chunk_index + 1}] Multi-threaded TTS: generating {len(missing_tts_tasks)} entries with {max_workers} threads...")
         generate_batch_tts(missing_tts_tasks, max_workers=max_workers)
 
-    # Phase 3: Post-batch verification check - guarantee every single entry exists and is current
+    # Phase 3: Post-batch verification & parallel PCM decode for any cached MP3s missing fresh PCM
+    decode_tasks = []
     for idx, entry in enumerate(sorted_entries):
-        raw_id = entry.get("id")
-        entry_id = int(raw_id) if raw_id is not None and str(raw_id).isdigit() else (idx + 1)
-        text = (entry.get("text") or "").strip()
-        if not text:
+        if idx not in entry_paths:
             continue
-
-        entry_tts_path = os.path.join(tts_dir, f"chunk_{chunk_index}_entry_{entry_id}.mp3")
+        entry_tts_path, entry_pcm_path = entry_paths[idx]
+        text = (entry.get("text") or "").strip()
         voice_profile = entry.get("voice_profile", "Male")
+
         if not is_entry_audio_valid_and_current(entry_tts_path, voice_profile, text):
+            entry_id = _entry_id_for(entry, idx)
             print(f"[SRT Group {chunk_index + 1}] Recovering missing/outdated TTS for entry {entry_id}...")
             generate_tts_audio(
                 text=text,
                 output_path=entry_tts_path,
                 voice_profile=voice_profile,
                 custom_male=male_voice,
-                custom_female=female_voice
+                custom_female=female_voice,
+                pcm_path=entry_pcm_path,
             )
 
-    # Phase 4: Identify entries needing tempo adjustment and run them in parallel across CPU cores
+        need_decode = (
+            not os.path.exists(entry_pcm_path)
+            or os.path.getsize(entry_pcm_path) == 0
+            or os.path.getmtime(entry_pcm_path) < os.path.getmtime(entry_tts_path)
+        )
+        if need_decode and os.path.exists(entry_tts_path) and os.path.getsize(entry_tts_path) > 100:
+            decode_tasks.append((entry_tts_path, entry_pcm_path))
+
+    if decode_tasks:
+        workers = min(16, max(4, (os.cpu_count() or 4) * 2))
+
+        def _do_decode(pair):
+            src, dst = pair
+            try:
+                decode_to_pcm(ffmpeg, src, dst)
+            except Exception as e:
+                print(f"[Decode Error] {src} -> {e}")
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+            list(executor.map(_do_decode, decode_tasks))
+
+    # Phase 4: Instant PCM duration check & parallel tempo adjustment for overflowing entries
     tempo_tasks = []
-    entry_audio_map = {}
+    final_pcm_map: Dict[int, str] = {}
 
     for idx, entry in enumerate(sorted_entries):
-        raw_id = entry.get("id")
-        entry_id = int(raw_id) if raw_id is not None and str(raw_id).isdigit() else (idx + 1)
-        text = (entry.get("text") or "").strip()
-        if not text:
+        if idx not in entry_paths:
+            continue
+        entry_tts_path, entry_pcm_path = entry_paths[idx]
+        if not os.path.exists(entry_pcm_path) or os.path.getsize(entry_pcm_path) == 0:
             continue
 
         start_ms = _get_entry_start_ms(entry)
         end_ms = _get_entry_end_ms(entry, start_ms)
-        slot_ms = max(100, end_ms - start_ms)
-        entry_tts_path = os.path.join(tts_dir, f"chunk_{chunk_index}_entry_{entry_id}.mp3")
+        slot_sec = max(0.1, (end_ms - start_ms) / 1000.0)
+        duration_sec = (os.path.getsize(entry_pcm_path) // 2) / float(SAMPLE_RATE)
 
-        audio_len_ms = get_audio_duration_ms(entry_tts_path)
-        if slot_ms < audio_len_ms:
-            speed_ratio = min(MAX_SPEEDUP, audio_len_ms / float(slot_ms))
-            adjusted_path = os.path.join(temp_dir, f"adj_chunk_{chunk_index}_entry_{entry_id}.wav")
-            tempo_tasks.append((entry_tts_path, adjusted_path, speed_ratio))
-            entry_audio_map[idx] = adjusted_path
+        if duration_sec > slot_sec:
+            speed_ratio = min(MAX_SPEEDUP, duration_sec / slot_sec)
+            entry_id = _entry_id_for(entry, idx)
+            fast_pcm_path = os.path.join(temp_dir, f"adj_chunk_{chunk_index}_entry_{entry_id}.pcm")
+            tempo_tasks.append((entry_tts_path, fast_pcm_path, speed_ratio, idx, entry_pcm_path))
+            final_pcm_map[idx] = fast_pcm_path
         else:
-            entry_audio_map[idx] = entry_tts_path
+            final_pcm_map[idx] = entry_pcm_path
 
-    # Run all tempo adjustments concurrently across available CPU threads
     if tempo_tasks:
         workers = min(16, max(4, (os.cpu_count() or 4) * 2))
+
         def _do_tempo_adjust(task_info):
-            src, dst, ratio = task_info
+            src, dst, ratio, idx_key, fallback_pcm = task_info
             try:
-                adjust_audio_tempo(src, dst, ratio)
+                decode_to_pcm(ffmpeg, src, dst, speed=ratio)
             except Exception as e:
                 print(f"[Tempo Error] {src} -> {e}")
+                final_pcm_map[idx_key] = fallback_pcm
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
             list(executor.map(_do_tempo_adjust, tempo_tasks))
 
-    # Phase 5: High-speed, zero-copy numpy canvas assembly (runs in milliseconds without GIL lock)
-    sr = 44100
-    total_samples = max(sr, int(round(chunk_duration_sec * sr)))
-    canvas = np.zeros((total_samples, 2), dtype=np.float32)
+    # Phase 5: High-speed numpy timeline assembly at native 24kHz mono
+    total_samples = max(SAMPLE_RATE, int(round(chunk_duration_sec * SAMPLE_RATE)))
+    canvas = np.zeros(total_samples, dtype=np.float32)
     embedded_count = 0
 
     for idx, entry in enumerate(sorted_entries):
-        audio_path = entry_audio_map.get(idx)
-        if not audio_path or not os.path.exists(audio_path):
+        pcm_path = final_pcm_map.get(idx)
+        if not pcm_path or not os.path.exists(pcm_path):
             continue
 
-        samples = _load_audio_samples(audio_path, target_sr=sr)
-        if samples is None or len(samples) == 0:
+        raw_samples = np.fromfile(pcm_path, dtype=np.int16)
+        if raw_samples.size == 0:
             continue
+        samples = raw_samples.astype(np.float32) / 32768.0
 
         start_ms = _get_entry_start_ms(entry)
-        start_sample = max(0, int(round(start_ms * sr / 1000.0)))
+        start_sample = max(0, int(round(start_ms * SAMPLE_RATE / 1000.0)))
         if start_sample >= total_samples:
             continue
 
@@ -365,12 +352,8 @@ def build_chunk_dubbed_audio(
 
     # Phase 6: Apply gain (+10 dB) so chunk audio is louder, with soft limiting to prevent harsh digital clipping
     if gain_db != 0.0:
-        gain = 10.0 ** (gain_db / 20.0)
-        canvas *= gain
+        canvas *= 10.0 ** (gain_db / 20.0)
 
-    # Soft limiter / saturation to prevent harsh clipping distortion if peaks exceed headroom
-    # Values within [-0.85, 0.85] remain completely linear and untouched.
-    # High peaks are smoothly compressed into [-0.99, 0.99] using hyperbolic tangent.
     threshold = 0.85
     peak = float(np.max(np.abs(canvas))) if canvas.size > 0 else 0.0
     if peak > threshold:
@@ -379,10 +362,18 @@ def build_chunk_dubbed_audio(
         excess = (np.abs(canvas[over_mask]) - threshold) / (1.0 - threshold + 1e-6)
         canvas[over_mask] = signs * (threshold + (0.99 - threshold) * np.tanh(excess))
 
-    # Saturated clip to [-1.0, 1.0] as final safety bound
     np.clip(canvas, -1.0, 1.0, out=canvas)
 
-    # Phase 7: Export full chunk dubbed audio directly via soundfile
-    sf.write(output_dubbed_path, canvas, sr, subtype='PCM_16')
-    print(f"[OK] Chunk {chunk_index} dubbed audio saved to {output_dubbed_path} ({len(canvas)/sr:.2f}s, +{gain_db}dB) with {embedded_count}/{len(sorted_entries)} entries embedded.")
+    # Phase 7: Write 24kHz mono 16-bit PCM WAV directly with stdlib wave
+    pcm16 = (canvas * 32767.0).astype(np.int16)
+    with wave.open(output_dubbed_path, "wb") as wav_out:
+        wav_out.setnchannels(1)
+        wav_out.setsampwidth(2)
+        wav_out.setframerate(SAMPLE_RATE)
+        wav_out.writeframes(pcm16.tobytes())
+
+    print(
+        f"[OK] Chunk {chunk_index} dubbed audio saved to {output_dubbed_path} "
+        f"({len(canvas) / SAMPLE_RATE:.2f}s, +{gain_db}dB) with {embedded_count}/{len(sorted_entries)} entries embedded."
+    )
     return output_dubbed_path
