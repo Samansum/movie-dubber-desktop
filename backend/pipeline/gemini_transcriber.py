@@ -119,6 +119,23 @@ def clean_srt_text(content: str) -> str:
     return content
 
 
+def strip_srt_timestamps_from_text(text: str) -> str:
+    """Remove stray SRT timestamps (e.g., '00:02:26,160' or '-->') from subtitle text."""
+    if not text:
+        return ""
+    # Remove timestamp ranges with '-->' (including dangling arrows)
+    cleaned = re.sub(
+        r'(?:\b\d{1,2}:\d{2}(?::\d{2})?(?:[,.]\d{1,3}|:\d{3})?\s*)?-->\s*(?:\d{1,2}:\d{2}(?::\d{2})?(?:[,.]\d{1,3}|:\d{3})?\b)?',
+        ' ',
+        text,
+    )
+    # Remove HH:MM:SS,mmm / HH:MM:SS.mmm / HH:MM:SS:mmm / HH:MM:SS
+    cleaned = re.sub(r'\b\d{1,2}:\d{2}:\d{2}(?:[,.]\d{1,3}|:\d{3})?\b', ' ', cleaned)
+    # Remove MM:SS,mmm / MM:SS.mmm
+    cleaned = re.sub(r'\b\d{1,2}:\d{2}[,.]\d{3}\b', ' ', cleaned)
+    return re.sub(r'\s+', ' ', cleaned).strip()
+
+
 def get_translation_prompt(target_language: str) -> str:
     """Get language-specific translation prompt for Gemini matching old project."""
     lang_code = normalize_language_code(target_language)
@@ -451,7 +468,7 @@ def parse_srt(srt_text: str, default_voice: str = "Male") -> List[Dict[str, Any]
 
         time_line = lines[time_line_idx]
         text_lines = lines[time_line_idx + 1:]
-        text = " ".join(text_lines).strip()
+        text = strip_srt_timestamps_from_text(" ".join(text_lines).strip())
 
         parts = time_line.split("-->")
         if len(parts) != 2:
@@ -595,7 +612,7 @@ def format_srt(entries: List[Dict[str, Any]]) -> str:
         end = entry.get("end") or ms_to_srt_time(entry.get("end_ms", 1000))
         lines.append(f"{start} --> {end}")
 
-        text = (entry.get("text") or "").strip()
+        text = strip_srt_timestamps_from_text((entry.get("text") or "").strip())
         voice = (entry.get("voice_profile") or "Male").strip().lower()
         tag = "[F]" if voice == "female" else "[M]"
 

@@ -9,6 +9,7 @@ import time
 import uuid
 from pydub import AudioSegment
 from typing import List, Dict, Any, Optional
+from backend.pipeline.gemini_transcriber import strip_srt_timestamps_from_text
 
 MALE_VOICE = "km-KH-PisethNeural"
 FEMALE_VOICE = "km-KH-SreyMomNeural"
@@ -53,6 +54,8 @@ def clean_text_for_tts(text: str) -> str:
 
     # Strip ALL [M]/[F] tags anywhere in the text
     text = re.sub(r'\[\s*(M|F|Male|Female|MY|FY|MM|FM|MO|FO|MB|FB)\s*\]\s*', '', text, flags=re.IGNORECASE)
+    # Strip any stray SRT timestamps from text
+    text = strip_srt_timestamps_from_text(text)
     # Strip any other bracketed speech or music labels
     cleaned = re.sub(r'\[.*?\]', '', text)
     cleaned = re.sub(r'\(.*?\)', '', cleaned)
