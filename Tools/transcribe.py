@@ -36,6 +36,8 @@ STRAY_GAP = 3.0       # join it to the word before if the pause is at most this
 SMALL_FORMS = str.maketrans("﹖﹗︖︕﹐﹔﹒．｡﹑", "？！？！，；。。。、")
 DANGLING_GAP = 4.0    # "还有 ... <pause> ..." stays together up to this pause
 HARD_GAP = 2.0        # a silence this long always ends a sentence
+HANGING_CHARS = 2     # this few words after a comma, then silence, open the next line
+HANGING_GAP = 20.0    # only if the silence is at most this long
 STRAY_CHARS = 5       # this few words by "another speaker" mid-sentence are relabelled
 SENTENCE_ENDS = ("。", "！", "？", "!", "?", ".", "…")
 COMMAS = ("，", "、", "；", ",", ";")
@@ -200,6 +202,19 @@ def build_cues(segments, to_original, turns, names=()):
             for w in words[last_end:i]:
                 w[0] += pause
                 w[1] += pause
+            continue
+        # the same after a comma, but only for one or two characters: 他, 我想
+        if HARD_GAP < pause <= HANGING_GAP:
+            for j in range(i - 1, max(i - 2 - HANGING_CHARS, 0), -1):
+                if words[j - 1][2].strip().endswith(COMMAS + SENTENCE_ENDS):
+                    tail = "".join(w[2] for w in words[j:i]).strip()
+                    if (len(tail) <= HANGING_CHARS
+                            and not tail.endswith(COMMAS + SENTENCE_ENDS)):
+                        for w in words[j:i]:
+                            w[0] += pause
+                            w[1] += pause
+                            w[3] = words[i][3]
+                    break
 
     glued = inside_names([w[2] for w in words], names)
     blocked = [words[i] for i in glued]
@@ -220,6 +235,22 @@ def build_cues(segments, to_original, turns, names=()):
             if not runs or (word[3] != runs[-1][-1][3] and word not in blocked):
                 runs.append([])
             runs[-1].append(word)
+        # a few words after the last comma, cut off by a speaker change,
+        # start the next speaker's line
+        for left, right in zip(runs, runs[1:]):
+            if (len("".join(w[2] for w in right).strip()) <= STRAY_CHARS
+                    or right[0][0] - left[-1][1] > MAX_GAP):
+                continue
+            commas = [i for i, w in enumerate(left) if w[2].strip().endswith(COMMAS)]
+            if not commas:
+                continue
+            tail = left[commas[-1] + 1:]
+            if (tail and tail[0] not in blocked
+                    and len("".join(w[2] for w in tail).strip()) <= STRAY_CHARS):
+                for w in tail:
+                    w[3] = right[0][3]
+                right[:0] = tail
+                del left[commas[-1] + 1:]
         main_run = max(runs, key=lambda r: len("".join(w[2] for w in r).strip()))
         parts = []
         for run in runs:
