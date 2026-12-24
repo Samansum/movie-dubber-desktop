@@ -20,11 +20,11 @@ SAMPLE_RATE = 24000  # Edge TTS native sample rate
 MALE_VOICE = "km-KH-PisethNeural"
 FEMALE_VOICE = "km-KH-SreyMomNeural"
 
-MAX_TTS_RETRIES = 5
+MAX_TTS_RETRIES = 10
 RETRY_DELAY_SEC = 1.0  # base delay, doubles each attempt (with jitter)
 MAX_RETRY_DELAY_SEC = 8.0
 REQUEST_TIMEOUT_SEC = 30.0  # a hung websocket must not stall the whole batch
-DEFAULT_CONCURRENCY = 10
+DEFAULT_CONCURRENCY = 15
 RETRY_PASS_CONCURRENCY = 3  # gentler pass for entries that failed (throttling)
 
 _FFMPEG_BIN: Optional[str] = None
