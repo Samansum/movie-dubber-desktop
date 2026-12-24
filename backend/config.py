@@ -62,6 +62,7 @@ def get_settings() -> AppSettings:
 
     settings.gemini_api_keys = cleaned_keys
     settings.gemini_api_key = cleaned_keys[0] if cleaned_keys else ""
+    settings.chunk_target_seconds = max(60, min(3600, int(settings.chunk_target_seconds or 420)))
 
     # Ensure base directory exists
     try:
@@ -89,6 +90,7 @@ def save_settings(new_settings: AppSettings):
 
     new_settings.gemini_api_keys = cleaned_keys
     new_settings.gemini_api_key = cleaned_keys[0] if cleaned_keys else ""
+    new_settings.chunk_target_seconds = max(60, min(3600, int(new_settings.chunk_target_seconds or 420)))
 
     with open(CONFIG_FILE_PATH, "w", encoding="utf-8") as f:
         json.dump(new_settings.model_dump(), f, indent=2)

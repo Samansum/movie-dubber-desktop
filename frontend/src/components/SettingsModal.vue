@@ -160,6 +160,24 @@
           </div>
         </div>
 
+        <!-- Chunk Length (Minutes) -->
+        <div class="form-group">
+          <label class="form-label">Chunk Length (Minutes)</label>
+          <div class="input-with-unit">
+            <input
+              v-model.number="chunkLengthMinutes"
+              type="number"
+              min="1"
+              max="60"
+              step="1"
+              class="input-field"
+              placeholder="7"
+            />
+            <span class="input-unit">min</span>
+          </div>
+          <span class="form-hint">Target duration per chunk when creating a new project (default: 7 minutes).</span>
+        </div>
+
         <!-- Base Storage Directory -->
         <div class="form-group">
           <label class="form-label">Projects Storage Directory</label>
@@ -202,6 +220,7 @@ const emit = defineEmits(['close'])
 const isSaving = ref(false)
 const apiKeys = ref<string[]>([''])
 const showKeyMap = ref<Record<number, boolean>>({})
+const chunkLengthMinutes = ref<number>(7)
 
 function addApiKey() {
   apiKeys.value.push('')
@@ -369,6 +388,8 @@ onMounted(async () => {
         }
       }
       settings.value = loaded
+      const secs = Number(loaded.chunk_target_seconds) || 420
+      chunkLengthMinutes.value = Math.min(60, Math.max(1, Number((secs / 60).toFixed(1))))
     }
   } catch (err) {
     console.warn('Could not load settings:', err)
@@ -381,6 +402,9 @@ async function save() {
     const validKeys = apiKeys.value.map(k => k.trim()).filter(Boolean)
     settings.value.gemini_api_keys = validKeys
     settings.value.gemini_api_key = validKeys.length > 0 ? validKeys[0] : ''
+    const validMinutes = Math.min(60, Math.max(1, Number(chunkLengthMinutes.value) || 7))
+    chunkLengthMinutes.value = validMinutes
+    settings.value.chunk_target_seconds = Math.round(validMinutes * 60)
     await api.updateSettings(settings.value)
     emit('close')
   } catch (err: any) {
@@ -564,6 +588,25 @@ async function save() {
   .eye-btn {
     position: absolute;
     right: 4px;
+  }
+}
+
+.input-with-unit {
+  position: relative;
+  display: flex;
+  align-items: center;
+
+  .input-field {
+    width: 100%;
+    padding-right: 44px;
+  }
+
+  .input-unit {
+    position: absolute;
+    right: 12px;
+    font-size: 12px;
+    color: var(--text-dim);
+    pointer-events: none;
   }
 }
 

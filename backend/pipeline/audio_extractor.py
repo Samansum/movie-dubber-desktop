@@ -105,8 +105,12 @@ def chunk_audio_at_silence(
     if total_duration <= 0.0:
         raise ValueError(f"Invalid audio duration for {wav_path}")
 
+    # Scale search window and tail merge threshold for smaller chunk lengths while preserving 7-min defaults
+    effective_window = min(search_window_sec, target_chunk_sec * 0.15)
+    tail_threshold = min(30.0, target_chunk_sec * 0.25)
+
     # If the total duration is less than or around target chunk + search window, don't split
-    if total_duration <= target_chunk_sec + search_window_sec:
+    if total_duration <= target_chunk_sec + effective_window:
         split_points = [0.0, total_duration]
     else:
         # Detect silences across the audio
@@ -117,8 +121,8 @@ def chunk_audio_at_silence(
         
         while current_time + target_chunk_sec < total_duration:
             ideal_cut = current_time + target_chunk_sec
-            min_bound = ideal_cut - search_window_sec
-            max_bound = ideal_cut + search_window_sec
+            min_bound = ideal_cut - effective_window
+            max_bound = ideal_cut + effective_window
 
             # Find silences whose midpoint falls within [min_bound, max_bound]
             candidates = []
@@ -140,7 +144,7 @@ def chunk_audio_at_silence(
             if best_cut <= current_time + 10.0:
                 best_cut = current_time + target_chunk_sec
 
-            if best_cut >= total_duration - 30.0:
+            if best_cut >= total_duration - tail_threshold:
                 break
 
             split_points.append(best_cut)
