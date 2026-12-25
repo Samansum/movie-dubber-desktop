@@ -3,7 +3,8 @@
     class="subtitle-group"
     :class="{
       'is-expanded': isExpanded,
-      'is-current-group': isChunkCurrent
+      'is-current-group': isChunkCurrent,
+      'is-dropdown-open': isTranscribeMenuOpen
     }"
     :data-chunk-index="chunk.chunk_index"
   >
@@ -68,17 +69,55 @@
           <span>{{ isClearingGroupCache ? 'Clearing...' : 'Audio' }}</span>
         </button>
 
-        <!-- Regenerate Subtitle Button -->
-        <button
-          class="btn btn-secondary group-action-btn regen-sub-btn"
-          :disabled="chunk.isRegeneratingSub"
-          :title="chunk.has_no_background_audio ? 'Transcribe and translate with Gemini (using clean audio without background sound)' : 'Transcribe and translate with Gemini'"
-          @click="onRegenerateSub"
-        >
-          <Sparkles v-if="!chunk.isRegeneratingSub" :size="14" />
-          <Loader2 v-else :size="14" class="spin" />
-          <span>{{ chunk.isRegeneratingSub ? 'Transcribing...' : 'Transcribe' }}</span>
-        </button>
+        <!-- Transcribe Dropdown Action -->
+        <div ref="transcribeDropdownRef" class="transcribe-dropdown">
+          <button
+            class="btn btn-secondary group-action-btn regen-sub-btn"
+            :disabled="chunk.isRegeneratingSub"
+            :title="chunk.has_no_background_audio ? 'Transcribe with Gemini (using clean audio without background sound), paste SRT, or select SRT file' : 'Transcribe with Gemini, paste SRT, or select SRT file'"
+            @click="toggleTranscribeMenu"
+          >
+            <Sparkles v-if="!chunk.isRegeneratingSub" :size="14" />
+            <Loader2 v-else :size="14" class="spin" />
+            <span>{{ chunk.isRegeneratingSub ? 'Transcribing...' : 'Transcribe' }}</span>
+            <ChevronDown :size="12" class="dropdown-caret" :class="{ open: isTranscribeMenuOpen }" />
+          </button>
+
+          <div v-if="isTranscribeMenuOpen" class="transcribe-menu" role="menu">
+            <button
+              class="transcribe-menu-item"
+              role="menuitem"
+              @click="handleTranscribeViaApi"
+            >
+              <Sparkles :size="14" />
+              <span>Transcribe via API</span>
+            </button>
+            <button
+              class="transcribe-menu-item"
+              role="menuitem"
+              @click="handlePasteSrt"
+            >
+              <ClipboardPaste :size="14" />
+              <span>Paste SRT</span>
+            </button>
+            <button
+              class="transcribe-menu-item"
+              role="menuitem"
+              @click="handleSelectSrt"
+            >
+              <FileUp :size="14" />
+              <span>Select SRT</span>
+            </button>
+          </div>
+
+          <input
+            ref="srtFileInputRef"
+            type="file"
+            accept=".srt"
+            class="hidden-file-input"
+            @change="onSrtFileSelected"
+          />
+        </div>
       </div>
     </div>
 
@@ -146,16 +185,19 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import {
   ChevronRight,
+  ChevronDown,
   Play,
   Wand2,
   Sparkles,
   Loader2,
   Plus,
   Check,
-  Trash2
+  Trash2,
+  ClipboardPaste,
+  FileUp
 } from 'lucide-vue-next'
 import type { ChunkMeta, SrtEntry } from '../types'
 import SrtEntryRow from './SrtEntryRow.vue'
@@ -176,6 +218,7 @@ const {
   voxcpmCharacters,
   loadVoxCpmCharacters,
   saveChunkEntries,
+  importChunkSrt,
   regenerateSubtitle,
   generateChunkAudio,
   regenerateEntryAudio,
@@ -185,9 +228,25 @@ const { currentTime, isPlaying, formatTime, seekTo, togglePlay, play, videoRef }
 const { showSrtTimeColumns } = useSettings()
 
 const isClearingGroupCache = ref(false)
+const isTranscribeMenuOpen = ref(false)
+const transcribeDropdownRef = ref<HTMLElement | null>(null)
+const srtFileInputRef = ref<HTMLInputElement | null>(null)
+
+function handleDocumentClick(e: MouseEvent) {
+  if (!isTranscribeMenuOpen.value) return
+  const target = e.target as Node | null
+  if (transcribeDropdownRef.value && target && !transcribeDropdownRef.value.contains(target)) {
+    isTranscribeMenuOpen.value = false
+  }
+}
 
 onMounted(() => {
   loadVoxCpmCharacters()
+  document.addEventListener('click', handleDocumentClick)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('click', handleDocumentClick)
 })
 
 const localExpanded = ref(props.initiallyExpanded === true)
@@ -313,6 +372,70 @@ async function onRegenerateSub() {
   entries.value = [...(props.chunk.entries || [])]
 }
 
+function toggleTranscribeMenu() {
+  if (props.chunk.isRegeneratingSub) return
+  isTranscribeMenuOpen.value = !isTranscribeMenuOpen.value
+}
+
+async function handleTranscribeViaApi() {
+  isTranscribeMenuOpen.value = false
+  await onRegenerateSub()
+}
+
+function markSrtSaved() {
+  hasUnsavedChanges.value = false
+  saveStatus.value = 'saved'
+  if (savedTimer) clearTimeout(savedTimer)
+  savedTimer = setTimeout(() => {
+    if (saveStatus.value === 'saved') {
+      saveStatus.value = 'idle'
+    }
+  }, 2500)
+}
+
+async function handlePasteSrt() {
+  isTranscribeMenuOpen.value = false
+  try {
+    if (!navigator.clipboard?.readText) {
+      alert('Clipboard access is not available in this environment.')
+      return
+    }
+    const clipboardText = await navigator.clipboard.readText()
+    if (!clipboardText || !clipboardText.trim()) {
+      alert('Clipboard is empty.')
+      return
+    }
+    await importChunkSrt(props.chunk.chunk_index, clipboardText)
+    entries.value = [...(props.chunk.entries || [])]
+    markSrtSaved()
+  } catch (err: any) {
+    console.error('Failed to paste SRT:', err)
+    alert(err?.message || 'Failed to paste SRT from clipboard.')
+  }
+}
+
+function handleSelectSrt() {
+  isTranscribeMenuOpen.value = false
+  srtFileInputRef.value?.click()
+}
+
+async function onSrtFileSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+
+  try {
+    const content = await file.text()
+    await importChunkSrt(props.chunk.chunk_index, content)
+    entries.value = [...(props.chunk.entries || [])]
+    markSrtSaved()
+  } catch (err: any) {
+    console.error('Failed to import SRT file:', err)
+    alert(err?.message || 'Failed to import selected SRT file.')
+  }
+}
+
 async function onGenerateAudio() {
   if (hasUnsavedChanges.value || isSaving.value || savePending.value) {
     await executeSave()
@@ -435,12 +558,32 @@ function msToSrt(ms: number): string {
 
 <style scoped lang="scss">
 .subtitle-group {
+  position: relative;
   border: 1px solid var(--border-color);
   background: var(--bg-surface);
   border-radius: var(--radius-md);
   margin-bottom: 12px;
   overflow: hidden;
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
+
+  &.is-dropdown-open {
+    overflow: visible;
+    z-index: 25;
+
+    .group-header {
+      border-radius: var(--radius-md);
+    }
+
+    &.is-expanded .group-header {
+      border-bottom-left-radius: 0;
+      border-bottom-right-radius: 0;
+    }
+
+    .group-content {
+      border-bottom-left-radius: var(--radius-md);
+      border-bottom-right-radius: var(--radius-md);
+    }
+  }
 
   &.is-expanded {
     border-color: #3f424a;
@@ -627,6 +770,60 @@ function msToSrt(ms: number): string {
       background: rgba(245, 158, 11, 0.15);
       border-color: var(--warning);
     }
+  }
+
+  .transcribe-dropdown {
+    position: relative;
+  }
+
+  .dropdown-caret {
+    transition: transform 0.15s ease;
+
+    &.open {
+      transform: rotate(180deg);
+    }
+  }
+
+  .transcribe-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    min-width: 180px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.45);
+    padding: 4px;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .transcribe-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 7px 10px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-main);
+    font-size: 12px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+
+    &:hover {
+      background: var(--bg-card-hover);
+      color: #fde68a;
+    }
+  }
+
+  .hidden-file-input {
+    display: none;
   }
 
   .clear-cache-btn {

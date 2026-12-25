@@ -41,6 +41,10 @@ class UpdateEntriesRequest(BaseModel):
     chunk_index: int
     entries: List[Dict[str, Any]]
 
+class ImportSrtRequest(BaseModel):
+    chunk_index: int
+    srt_content: str
+
 class RegenerateSubtitleRequest(BaseModel):
     chunk_index: int
 
@@ -131,6 +135,16 @@ def save_entries(project_id: str, data: UpdateEntriesRequest) -> Dict[str, Any]:
         res = pm.save_chunk_entries(project_id, data.chunk_index, data.entries)
         return res
     except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@post("/api/projects/{project_id:str}/import-srt", status_code=200, sync_to_thread=True)
+def import_srt(project_id: str, data: ImportSrtRequest) -> Dict[str, Any]:
+    try:
+        return pm.import_chunk_srt(project_id, data.chunk_index, data.srt_content)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        print(f"Error importing SRT: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @post("/api/projects/{project_id:str}/regenerate-subtitle", status_code=200, sync_to_thread=True)
@@ -382,6 +396,7 @@ app = Litestar(
         get_project,
         delete_project,
         save_entries,
+        import_srt,
         regenerate_subtitle,
         generate_chunk_audio,
         regenerate_entry_audio,

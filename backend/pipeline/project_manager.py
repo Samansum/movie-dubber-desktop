@@ -489,6 +489,22 @@ class ProjectManager:
 
         return {"success": True, "entries_count": len(fixed_entries), "entries": fixed_entries}
 
+    def import_chunk_srt(
+        self,
+        project_id: str,
+        chunk_index: int,
+        srt_content: str
+    ) -> Dict[str, Any]:
+        """Parses raw SRT content, saves it to the chunk's SRT file, and returns normalized entries."""
+        if not srt_content or not srt_content.strip():
+            raise ValueError("SRT content is empty.")
+
+        entries = parse_srt(srt_content, default_voice="Male")
+        if not entries:
+            raise ValueError("No valid SRT entries found in the provided SRT content.")
+
+        return self.save_chunk_entries(project_id, chunk_index, entries)
+
     def regenerate_chunk_subtitle(
         self,
         project_id: str,

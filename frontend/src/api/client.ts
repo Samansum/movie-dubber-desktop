@@ -69,6 +69,19 @@ export const api = {
     return await res.json()
   },
 
+  async importChunkSrt(projectId: string, chunkIndex: number, srtContent: string): Promise<{ success: boolean; entries_count: number; entries: SrtEntry[] }> {
+    const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/import-srt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chunk_index: chunkIndex, srt_content: srtContent })
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      throw new Error(err.detail || 'Failed to import SRT')
+    }
+    return await res.json()
+  },
+
   async regenerateSubtitle(projectId: string, chunkIndex: number): Promise<SrtEntry[]> {
     const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/regenerate-subtitle`, {
       method: 'POST',

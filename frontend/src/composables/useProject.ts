@@ -147,6 +147,28 @@ export function useProject() {
     }
   }
 
+  async function importChunkSrt(chunkIndex: number, srtContent: string) {
+    if (!currentProject.value) return
+    const chunk = currentProject.value.chunks.find(c => c.chunk_index === chunkIndex)
+    if (chunk) chunk.isRegeneratingSub = true
+    errorMessage.value = null
+    try {
+      const res = await api.importChunkSrt(currentProject.value.id, chunkIndex, srtContent)
+      const updatedEntries = res?.entries || []
+      if (chunk) {
+        chunk.entries = [...updatedEntries]
+        chunk.entries_count = updatedEntries.length
+        chunk.has_srt = true
+      }
+      return updatedEntries
+    } catch (err: any) {
+      errorMessage.value = err.message || 'Failed to import SRT'
+      throw err
+    } finally {
+      if (chunk) chunk.isRegeneratingSub = false
+    }
+  }
+
   async function regenerateSubtitle(chunkIndex: number) {
     if (!currentProject.value) return
     const chunk = currentProject.value.chunks.find(c => c.chunk_index === chunkIndex)
@@ -340,6 +362,7 @@ export function useProject() {
     createProject,
     deleteProject,
     saveChunkEntries,
+    importChunkSrt,
     regenerateSubtitle,
     loadVoxCpmCharacters,
     generateChunkAudio,
