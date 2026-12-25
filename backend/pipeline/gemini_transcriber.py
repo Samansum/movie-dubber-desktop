@@ -480,12 +480,16 @@ def parse_srt(srt_text: str, default_voice: str = "Male") -> List[Dict[str, Any]
         start_ms = srt_time_to_ms(start_str)
         end_ms = srt_time_to_ms(end_str)
 
-        # Detect gender from SRT text tags: [F] for Female, [M] for Male
-        m = re.search(r'\[([MFmf])\]', text)
+        # Detect gender/character from SRT text tags: [F], [M], [?], or [audio-name.ext]
+        m = re.search(r'\[([MFmf\?])\]', text)
         if m:
             voice_profile = "Female" if m.group(1).upper() == "F" else "Male"
         else:
-            voice_profile = default_voice or "Male"
+            m_char = re.search(r'\[([^\[\]]+\.(?:wav|mp3|flac|ogg|m4a|aac))\]', text, re.IGNORECASE)
+            if m_char:
+                voice_profile = m_char.group(1).strip()
+            else:
+                voice_profile = default_voice or "Male"
 
         entries.append({
             "id": entry_id,
@@ -601,7 +605,7 @@ def fix_srt_entry_timestamps(entries: List[Dict[str, Any]]) -> List[Dict[str, An
 def format_srt(entries: List[Dict[str, Any]]) -> str:
     """
     Formats a list of entries back into valid SRT text.
-    Ensures that [M] or [F] tag matches the selected voice_profile.
+    Ensures that the leading [x] tag matches the selected voice_profile ([M], [F], or [audio-name.ext]).
     Applies timestamp fixes (Rules 1-4) to guarantee valid SRT timings.
     """
     fixed_entries = fix_srt_entry_timestamps(entries)
@@ -613,12 +617,18 @@ def format_srt(entries: List[Dict[str, Any]]) -> str:
         lines.append(f"{start} --> {end}")
 
         text = strip_srt_timestamps_from_text((entry.get("text") or "").strip())
-        voice = (entry.get("voice_profile") or "Male").strip().lower()
-        tag = "[F]" if voice == "female" else "[M]"
+        voice_raw = (entry.get("voice_profile") or "Male").strip()
+        voice_lower = voice_raw.lower()
+        if voice_lower in ("female", "f"):
+            tag = "[F]"
+        elif voice_lower in ("male", "m", "?"):
+            tag = "[M]"
+        else:
+            tag = f"[{voice_raw}]"
 
-        # Ensure text is prefixed with the matching [M] / [F] tag
-        if re.match(r"^\[[MFmf]\]\s*", text):
-            text = re.sub(r"^\[[MFmf]\]\s*", f"{tag} ", text)
+        # Ensure text is prefixed with the single matching [x] tag
+        if re.match(r"^\[[^\[\]]+\]\s*", text):
+            text = re.sub(r"^\[[^\[\]]+\]\s*", f"{tag} ", text)
         elif not text.startswith("["):
             text = f"{tag} {text}"
 

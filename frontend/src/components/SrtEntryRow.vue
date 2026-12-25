@@ -49,7 +49,7 @@
       ></textarea>
     </td>
 
-    <!-- Voice Profile ("Male" / "Female" or VoxCPM2 character) -->
+    <!-- Voice Profile (Edge Male/Female or Voice cloning character) -->
     <td class="col-voice">
       <select
         ref="voiceSelectRef"
@@ -58,18 +58,15 @@
         @change="onVoiceChange"
         @blur="onVoiceBlur"
       >
-        <template v-if="ttsEngine === 'voxcpm2'">
-          <option v-if="!characterVoices || characterVoices.length === 0" value="" disabled>
-            No characters
-          </option>
-          <option v-for="charFile in characterVoices" :key="charFile" :value="charFile">
-            {{ charFile }}
-          </option>
-        </template>
-        <template v-else>
+        <optgroup label="Edge">
           <option value="Male">Male</option>
           <option value="Female">Female</option>
-        </template>
+        </optgroup>
+        <optgroup v-if="characterVoices && characterVoices.length > 0" label="Voice cloning">
+          <option v-for="charFile in characterVoices" :key="charFile" :value="charFile">
+            {{ stripExtension(charFile) }}
+          </option>
+        </optgroup>
       </select>
     </td>
 
@@ -79,7 +76,7 @@
       <button
         class="btn btn-icon reload-btn"
         :disabled="entry.loading || !localText.trim()"
-        :title="ttsEngine === 'voxcpm2' ? 'Regenerate Audio for this entry (VoxCPM2)' : 'Regenerate Audio for this entry (edge-tts)'"
+        title="Regenerate Audio for this entry"
         @click="$emit('regenerate-audio', entry)"
       >
         <RefreshCw :size="15" :class="{ spin: entry.loading }" />
@@ -109,7 +106,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { RefreshCw, Volume2, Trash2 } from 'lucide-vue-next'
-import type { SrtEntry, TtsEngine } from '../types'
+import type { SrtEntry } from '../types'
 import { api } from '../api/client'
 import { useProject } from '../composables/useProject'
 
@@ -119,7 +116,6 @@ const props = defineProps<{
   chunkIndex: number
   projectId: string
   isActive?: boolean
-  ttsEngine?: TtsEngine
   characterVoices?: string[]
 }>()
 
@@ -130,9 +126,13 @@ const emit = defineEmits<{
   (e: 'seek-video', start: string): void
 }>()
 
+function stripExtension(filename: string): string {
+  return filename.replace(/\.[^/.]+$/, '')
+}
+
 function detectGenderFromText(text: string): 'Male' | 'Female' | null {
   if (!text) return null
-  const match = text.match(/\[([MFmf])\]/)
+  const match = text.match(/\[([MFmf\?])\]/)
   if (match) {
     return match[1].toUpperCase() === 'F' ? 'Female' : 'Male'
   }
@@ -141,7 +141,7 @@ function detectGenderFromText(text: string): 'Male' | 'Female' | null {
 
 function detectCharacterFromText(text: string, chars: string[] = []): string | null {
   if (!text) return null
-  const genderTags = new Set(['m', 'f', 'male', 'female', 'my', 'fy', 'mm', 'fm', 'mo', 'fo', 'mb', 'fb'])
+  const genderTags = new Set(['m', 'f', 'male', 'female', 'my', 'fy', 'mm', 'fm', 'mo', 'fo', 'mb', 'fb', '?'])
   const knownMap = new Map(chars.map(c => [c.toLowerCase(), c]))
   const regex = /\[([^\[\]]+)\]/g
   let m: RegExpExecArray | null
@@ -156,11 +156,18 @@ function detectCharacterFromText(text: string, chars: string[] = []): string | n
 }
 
 function resolveCurrentVoice(text: string, voiceProfile?: string): string {
-  if (props.ttsEngine === 'voxcpm2') {
-    const chars = props.characterVoices || []
-    return detectCharacterFromText(text, chars) || chars[0] || ''
+  const chars = props.characterVoices || []
+  const charTag = detectCharacterFromText(text, chars)
+  if (charTag) return charTag
+
+  const gender = detectGenderFromText(text)
+  if (gender) return gender
+
+  if (voiceProfile) {
+    const matched = chars.find(c => c.toLowerCase() === voiceProfile.toLowerCase())
+    if (matched) return matched
   }
-  return detectGenderFromText(text) || voiceProfile || 'Male'
+  return voiceProfile === 'Female' ? 'Female' : 'Male'
 }
 
 const localStart = ref(props.entry.start)
@@ -189,7 +196,7 @@ watch(() => props.entry, (newVal) => {
   }
 }, { deep: true })
 
-watch([() => props.ttsEngine, () => props.characterVoices], () => {
+watch(() => props.characterVoices, () => {
   localVoice.value = resolveCurrentVoice(localText.value, props.entry.voice_profile)
 })
 
@@ -248,44 +255,23 @@ function onTimeChange() {
 }
 
 function onVoiceChange() {
-  if (props.ttsEngine === 'voxcpm2') {
-    const selectedChar = localVoice.value
-    if (!selectedChar) return
+  const selected = localVoice.value
+  if (!selected) return
 
-    let updatedText = localText.value || ''
-    const existingChar = detectCharacterFromText(updatedText, props.characterVoices || [])
-    if (existingChar) {
-      const escaped = existingChar.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      updatedText = updatedText.replace(new RegExp(`\\[${escaped}\\]\\s*`, 'i'), '')
-    }
+  const isEdge = selected === 'Male' || selected === 'Female'
+  const tag = isEdge ? (selected === 'Female' ? '[F]' : '[M]') : `[${selected}]`
 
-    if (/^(\[[MFmf]\])\s*/.test(updatedText)) {
-      updatedText = updatedText.replace(/^(\[[MFmf]\])\s*/, `$1 [${selectedChar}] `)
-    } else {
-      const genderTag = props.entry.voice_profile === 'Female' ? '[F]' : '[M]'
-      updatedText = `${genderTag} [${selectedChar}] ${updatedText.trimStart()}`
-    }
-    localText.value = updatedText
-
-    emit('update-entry', {
-      ...props.entry,
-      text: updatedText
-    }, true)
-    return
-  }
-
-  const tag = localVoice.value === 'Female' ? '[F]' : '[M]'
   let updatedText = localText.value || ''
-  if (/^\[([MFmf])\]\s*/.test(updatedText)) {
-    updatedText = updatedText.replace(/^\[([MFmf])\]\s*/, `${tag} `)
+  if (/^\[[^\[\]]+\]\s*/.test(updatedText)) {
+    updatedText = updatedText.replace(/^\[[^\[\]]+\]\s*/, `${tag} `)
   } else {
-    updatedText = `${tag} ${updatedText}`
+    updatedText = `${tag} ${updatedText.trimStart()}`
   }
   localText.value = updatedText
 
   emit('update-entry', {
     ...props.entry,
-    voice_profile: localVoice.value,
+    voice_profile: selected,
     text: updatedText
   }, true)
 }
@@ -295,18 +281,9 @@ function onVoiceBlur() {
 }
 
 function onTextBlur() {
-  if (props.ttsEngine === 'voxcpm2') {
-    localVoice.value = resolveCurrentVoice(localText.value, props.entry.voice_profile)
-    emit('update-entry', {
-      ...props.entry,
-      text: localText.value
-    }, true)
-    return
-  }
-
-  const detected = detectGenderFromText(localText.value)
-  if (detected && detected !== localVoice.value) {
-    localVoice.value = detected
+  const resolved = resolveCurrentVoice(localText.value, props.entry.voice_profile)
+  if (resolved !== localVoice.value) {
+    localVoice.value = resolved
   }
   emit('update-entry', {
     ...props.entry,

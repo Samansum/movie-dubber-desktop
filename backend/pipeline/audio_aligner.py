@@ -13,7 +13,11 @@ from backend.pipeline.tts_engine import (
     generate_tts_audio,
     is_entry_audio_valid_and_current,
 )
-from backend.pipeline.voxcpm_engine import generate_voxcpm_audio
+from backend.pipeline.voxcpm_engine import (
+    generate_voxcpm_audio,
+    is_voxcpm_character_tag,
+    list_character_voices,
+)
 from backend.pipeline.gemini_transcriber import (
     fix_srt_entry_timestamps,
     ms_to_srt_time,
@@ -204,7 +208,9 @@ def build_chunk_dubbed_audio(
     sorted_entries = sanitize_srt_entries(srt_entries, chunk_duration_sec)
 
     # Phase 1: Collect tasks for missing or outdated audio files
-    missing_tts_tasks = []
+    known_characters = list_character_voices()
+    edge_tasks = []
+    voxcpm_tasks = []
     entry_paths: Dict[int, tuple[str, str]] = {}  # idx -> (mp3_path, pcm_path)
 
     for idx, entry in enumerate(sorted_entries):
@@ -232,32 +238,36 @@ def build_chunk_dubbed_audio(
                 except Exception:
                     pass
 
-            missing_tts_tasks.append({
+            task = {
                 "text": text,
                 "output_path": entry_tts_path,
                 "pcm_path": entry_pcm_path,
                 "voice_profile": voice_profile,
                 "custom_male": male_voice,
                 "custom_female": female_voice,
-            })
+                "char_tag": is_voxcpm_character_tag(text, voice_profile, known_characters),
+            }
+            if task["char_tag"]:
+                voxcpm_tasks.append(task)
+            else:
+                edge_tasks.append(task)
 
     # Phase 2: TTS generation + immediate PCM decode
-    is_voxcpm = (tts_engine or "").strip().lower() == "voxcpm2"
-    if missing_tts_tasks:
-        if is_voxcpm:
-            print(f"[SRT Group {chunk_index + 1}] Single-threaded VoxCPM2 TTS: generating {len(missing_tts_tasks)} entries sequentially...")
-            for seq_idx, task in enumerate(missing_tts_tasks, start=1):
-                print(f"[SRT Group {chunk_index + 1}] VoxCPM2 entry {seq_idx}/{len(missing_tts_tasks)}...")
-                generate_voxcpm_audio(
-                    text=task["text"],
-                    output_path=task["output_path"],
-                    voice_profile=task.get("voice_profile", "Male"),
-                    default_character=default_character,
-                    pcm_path=task.get("pcm_path"),
-                )
-        else:
-            print(f"[SRT Group {chunk_index + 1}] Multi-threaded TTS: generating {len(missing_tts_tasks)} entries with {max_workers} threads...")
-            generate_batch_tts(missing_tts_tasks, max_workers=max_workers)
+    if edge_tasks:
+        print(f"[SRT Group {chunk_index + 1}] Multi-threaded Edge-TTS: generating {len(edge_tasks)} entries with {max_workers} threads...")
+        generate_batch_tts(edge_tasks, max_workers=max_workers)
+
+    if voxcpm_tasks:
+        print(f"[SRT Group {chunk_index + 1}] Single-threaded VoxCPM2 TTS: generating {len(voxcpm_tasks)} entries sequentially...")
+        for seq_idx, task in enumerate(voxcpm_tasks, start=1):
+            print(f"[SRT Group {chunk_index + 1}] VoxCPM2 entry {seq_idx}/{len(voxcpm_tasks)} ({task['char_tag']})...")
+            generate_voxcpm_audio(
+                text=task["text"],
+                output_path=task["output_path"],
+                voice_profile=task.get("voice_profile", "Male"),
+                default_character=task.get("char_tag") or default_character,
+                pcm_path=task.get("pcm_path"),
+            )
 
     # Phase 3: Post-batch verification & parallel PCM decode for any cached MP3s missing fresh PCM
     decode_tasks = []
@@ -271,12 +281,13 @@ def build_chunk_dubbed_audio(
         if not is_entry_audio_valid_and_current(entry_tts_path, voice_profile, text):
             entry_id = _entry_id_for(entry, idx)
             print(f"[SRT Group {chunk_index + 1}] Recovering missing/outdated TTS for entry {entry_id}...")
-            if is_voxcpm:
+            char_tag = is_voxcpm_character_tag(text, voice_profile, known_characters)
+            if char_tag:
                 generate_voxcpm_audio(
                     text=text,
                     output_path=entry_tts_path,
                     voice_profile=voice_profile,
-                    default_character=default_character,
+                    default_character=char_tag,
                     pcm_path=entry_pcm_path,
                 )
             else:

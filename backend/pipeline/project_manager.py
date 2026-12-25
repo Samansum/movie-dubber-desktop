@@ -705,13 +705,15 @@ class ProjectManager:
             
             entry_tts_path = str(tts_dir / f"chunk_{chunk_index}_entry_{entry_id}.mp3")
             
-            if (tts_engine or "").strip().lower() == "voxcpm2":
-                from backend.pipeline.voxcpm_engine import generate_voxcpm_audio
+            from backend.pipeline.voxcpm_engine import generate_voxcpm_audio, is_voxcpm_character_tag
+
+            char_tag = is_voxcpm_character_tag(text, voice_profile)
+            if char_tag:
                 generate_voxcpm_audio(
                     text=text,
                     output_path=entry_tts_path,
                     voice_profile=voice_profile,
-                    default_character=default_character,
+                    default_character=char_tag or default_character,
                 )
             else:
                 generate_tts_audio(

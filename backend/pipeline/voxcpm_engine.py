@@ -22,7 +22,7 @@ from backend.pipeline.tts_engine import (
 )
 
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"}
-_GENDER_TAGS = {"m", "f", "male", "female", "my", "fy", "mm", "fm", "mo", "fo", "mb", "fb"}
+_GENDER_TAGS = {"m", "f", "male", "female", "my", "fy", "mm", "fm", "mo", "fo", "mb", "fb", "?"}
 
 _MODEL_LOCK = threading.Lock()
 _INFERENCE_LOCK = threading.Lock()
@@ -64,6 +64,25 @@ def extract_character_tag(text: str, known_characters: Optional[List[str]] = Non
                 return known_map[raw.lower()]
         elif Path(raw).suffix.lower() in AUDIO_EXTENSIONS:
             return raw
+    return None
+
+
+def is_voxcpm_character_tag(
+    text: str,
+    voice_profile: str = "",
+    known_characters: Optional[List[str]] = None,
+) -> Optional[str]:
+    """
+    Determine whether an entry should use VoxCPM2 based on its [x] tag or voice_profile.
+    Returns the character filename if VoxCPM2 should be used, or None for Edge-TTS ([M]/[F]/[?]).
+    """
+    chars = known_characters if known_characters is not None else list_character_voices()
+    tag = extract_character_tag(text, chars)
+    if tag:
+        return tag
+    vp = (voice_profile or "").strip()
+    if vp and vp.lower() not in _GENDER_TAGS:
+        return extract_character_tag(f"[{vp}]", chars)
     return None
 
 

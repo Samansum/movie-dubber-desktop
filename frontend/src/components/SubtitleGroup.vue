@@ -44,28 +44,6 @@
           <span>Play</span>
         </button>
 
-        <!-- TTS Engine Switch (Edge-TTS vs VoxCPM2) -->
-        <div class="tts-engine-switch" role="group" aria-label="TTS Engine">
-          <button
-            type="button"
-            class="engine-option"
-            :class="{ active: ttsEngine === 'edge-tts' }"
-            title="Use Edge-TTS"
-            @click="setTtsEngine('edge-tts')"
-          >
-            Edge
-          </button>
-          <button
-            type="button"
-            class="engine-option"
-            :class="{ active: ttsEngine === 'voxcpm2' }"
-            title="Use VoxCPM2 voice cloning"
-            @click="setTtsEngine('voxcpm2')"
-          >
-            VoxCPM2
-          </button>
-        </div>
-
         <!-- Generate Chunk Audio Button -->
         <button
           class="btn btn-secondary group-action-btn gen-audio-btn"
@@ -87,7 +65,7 @@
         >
           <Trash2 v-if="!isClearingGroupCache" :size="14" />
           <Loader2 v-else :size="14" class="spin" />
-          <span>{{ isClearingGroupCache ? 'Clearing...' : 'Clear Cache' }}</span>
+          <span>{{ isClearingGroupCache ? 'Clearing...' : 'Audio' }}</span>
         </button>
 
         <!-- Regenerate Subtitle Button -->
@@ -136,7 +114,6 @@
               :chunk-index="chunk.chunk_index"
               :project-id="projectId"
               :is-active="activeEntryId === entry.id"
-              :tts-engine="ttsEngine"
               :character-voices="voxcpmCharacters"
               @update-entry="(updated, immediate) => onUpdateEntry(idx, updated, immediate)"
               @regenerate-audio="onRegenerateEntryAudio"
@@ -168,7 +145,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import {
   ChevronRight,
   Play,
@@ -179,7 +156,7 @@ import {
   Check,
   Trash2
 } from 'lucide-vue-next'
-import type { ChunkMeta, SrtEntry, TtsEngine } from '../types'
+import type { ChunkMeta, SrtEntry } from '../types'
 import SrtEntryRow from './SrtEntryRow.vue'
 import { useProject } from '../composables/useProject'
 import { useVideoPlayer } from '../composables/useVideoPlayer'
@@ -204,15 +181,11 @@ const {
 } = useProject()
 const { currentTime, isPlaying, formatTime, seekTo, togglePlay, play, videoRef } = useVideoPlayer()
 
-const ttsEngine = ref<TtsEngine>(props.chunk.tts_engine || 'edge-tts')
 const isClearingGroupCache = ref(false)
 
-async function setTtsEngine(engine: TtsEngine) {
-  ttsEngine.value = engine
-  if (engine === 'voxcpm2') {
-    await loadVoxCpmCharacters()
-  }
-}
+onMounted(() => {
+  loadVoxCpmCharacters()
+})
 
 const localExpanded = ref(props.initiallyExpanded === true)
 
@@ -341,16 +314,14 @@ async function onGenerateAudio() {
   if (hasUnsavedChanges.value || isSaving.value || savePending.value) {
     await executeSave()
   }
-  await generateChunkAudio(
-    props.chunk.chunk_index,
-    false,
-    ttsEngine.value,
-    voxcpmCharacters.value[0]
-  )
+  await generateChunkAudio(props.chunk.chunk_index)
 }
 
 async function onClearGroupCache() {
   if (isClearingGroupCache.value) return
+  if (!confirm(`Clear cached audio for SRT ${props.chunk.subtitle_num}? This will remove generated TTS audio for this SRT group.`)) {
+    return
+  }
   isClearingGroupCache.value = true
   try {
     await clearChunkCache(props.chunk.chunk_index)
@@ -363,12 +334,7 @@ async function onRegenerateEntryAudio(entry: SrtEntry) {
   if (hasUnsavedChanges.value || isSaving.value || savePending.value) {
     await executeSave()
   }
-  await regenerateEntryAudio(
-    props.chunk.chunk_index,
-    entry,
-    ttsEngine.value,
-    voxcpmCharacters.value[0]
-  )
+  await regenerateEntryAudio(props.chunk.chunk_index, entry)
 }
 
 function onUpdateEntry(idx: number, updated: SrtEntry, immediate = true) {
@@ -667,37 +633,6 @@ function msToSrt(ms: number): string {
     &:hover:not(:disabled) {
       background: rgba(239, 68, 68, 0.15);
       border-color: var(--danger);
-    }
-  }
-
-  .tts-engine-switch {
-    display: inline-flex;
-    align-items: center;
-    background: rgba(20, 21, 24, 0.85);
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    padding: 2px;
-    gap: 2px;
-
-    .engine-option {
-      border: none;
-      background: transparent;
-      color: var(--text-dim);
-      font-size: 11px;
-      font-weight: 600;
-      padding: 3px 8px;
-      border-radius: 3px;
-      cursor: pointer;
-      transition: all 0.15s ease;
-
-      &:hover {
-        color: var(--text-main);
-      }
-
-      &.active {
-        background: var(--primary);
-        color: #fff;
-      }
     }
   }
 }
