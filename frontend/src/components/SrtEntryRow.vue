@@ -70,6 +70,39 @@
       </select>
     </td>
 
+    <!-- Voice Effect -->
+    <td class="col-effect">
+      <select
+        ref="effectSelectRef"
+        v-model="localEffect"
+        class="effect-select"
+        :title="getVoiceEffectDescription(localEffect)"
+        @change="onEffectChange"
+        @blur="onEffectBlur"
+      >
+        <optgroup label="Character">
+          <option
+            v-for="fx in VOICE_EFFECTS.character"
+            :key="fx.id"
+            :value="fx.id"
+            :title="fx.description"
+          >
+            {{ fx.label }}
+          </option>
+        </optgroup>
+        <optgroup label="Environment">
+          <option
+            v-for="fx in VOICE_EFFECTS.environment"
+            :key="fx.id"
+            :value="fx.id"
+            :title="fx.description"
+          >
+            {{ fx.label }}
+          </option>
+        </optgroup>
+      </select>
+    </td>
+
     <!-- Action Buttons -->
     <td class="col-actions">
       <!-- Reload / Regenerate Audio Icon -->
@@ -109,6 +142,11 @@ import { RefreshCw, Volume2, Trash2 } from 'lucide-vue-next'
 import type { SrtEntry } from '../types'
 import { api } from '../api/client'
 import { useProject } from '../composables/useProject'
+import {
+  VOICE_EFFECTS,
+  VALID_VOICE_EFFECT_IDS,
+  getVoiceEffectDescription
+} from '../constants/voiceEffects'
 
 const props = defineProps<{
   entry: SrtEntry
@@ -148,7 +186,7 @@ function detectCharacterFromText(text: string, chars: string[] = []): string | n
   let m: RegExpExecArray | null
   while ((m = regex.exec(text)) !== null) {
     const raw = m[1].trim()
-    if (!raw || genderTags.has(raw.toLowerCase())) continue
+    if (!raw || genderTags.has(raw.toLowerCase()) || VALID_VOICE_EFFECT_IDS.has(raw.toLowerCase())) continue
     const matched = knownMap.get(raw.toLowerCase())
     if (matched) return matched
     if (/\.(wav|mp3|flac|ogg|m4a|aac)$/i.test(raw)) return raw
@@ -171,14 +209,72 @@ function resolveCurrentVoice(text: string, voiceProfile?: string): string {
   return voiceProfile === 'Female' ? 'Female' : 'Male'
 }
 
+function detectEffectFromText(text: string): string | null {
+  if (!text) return null
+  const regex = /\[([^\[\]]+)\]/g
+  let m: RegExpExecArray | null
+  while ((m = regex.exec(text)) !== null) {
+    const raw = m[1].trim().toLowerCase()
+    if (raw && raw !== 'none' && VALID_VOICE_EFFECT_IDS.has(raw)) {
+      return raw
+    }
+  }
+  return null
+}
+
+function resolveCurrentEffect(text: string, voiceEffect?: string): string {
+  const fromText = detectEffectFromText(text)
+  if (fromText) return fromText
+  if (voiceEffect && VALID_VOICE_EFFECT_IDS.has(voiceEffect.toLowerCase())) {
+    return voiceEffect.toLowerCase()
+  }
+  return 'none'
+}
+
+function formatTextWithTags(text: string, voice: string, effect: string): string {
+  const isEdge = voice === 'Male' || voice === 'Female'
+  const voiceTag = isEdge ? (voice === 'Female' ? '[F]' : '[M]') : `[${voice}]`
+  const effectTag = effect && effect !== 'none' ? `[${effect}]` : ''
+
+  // Strip all leading bracket tags (voice + effect) or any known [effect] tags
+  let body = (text || '').trimStart()
+  // Remove leading [voice][effect] or [voice] tags
+  body = body.replace(/^(?:\[[^\[\]]+\]\s*)+/, (match) => {
+    // Only strip leading tags that are voice/gender/effect tags, preserve anything else
+    const tags = match.match(/\[[^\[\]]+\]/g) || []
+    const remaining: string[] = []
+    for (let i = 0; i < tags.length; i++) {
+      const inner = tags[i].slice(1, -1).trim().toLowerCase()
+      const isEffect = VALID_VOICE_EFFECT_IDS.has(inner)
+      const isFirstVoice = i === 0 && !isEffect
+      if (!isFirstVoice && !isEffect) {
+        remaining.push(tags[i])
+      }
+    }
+    return remaining.length > 0 ? remaining.join('') + ' ' : ''
+  })
+
+  // Also strip any stray [effect] tag elsewhere in text
+  for (const eid of VALID_VOICE_EFFECT_IDS) {
+    if (eid === 'none') continue
+    body = body.replace(new RegExp(`\\[\\s*${eid}\\s*\\]\\s*`, 'gi'), '')
+  }
+
+  body = body.trimStart()
+  const prefix = `${voiceTag}${effectTag}`
+  return body ? `${prefix} ${body}` : prefix
+}
+
 const localStart = ref(props.entry.start)
 const localEnd = ref(props.entry.end)
 const localText = ref(props.entry.text)
 const localVoice = ref(resolveCurrentVoice(props.entry.text, props.entry.voice_profile))
+const localEffect = ref(resolveCurrentEffect(props.entry.text, props.entry.voice_effect))
 
 const startInputRef = ref<HTMLInputElement | null>(null)
 const endInputRef = ref<HTMLInputElement | null>(null)
 const voiceSelectRef = ref<HTMLSelectElement | null>(null)
+const effectSelectRef = ref<HTMLSelectElement | null>(null)
 const textInputRef = ref<HTMLTextAreaElement | null>(null)
 
 watch(() => props.entry, (newVal) => {
@@ -194,6 +290,9 @@ watch(() => props.entry, (newVal) => {
   }
   if (active !== voiceSelectRef.value) {
     localVoice.value = resolveCurrentVoice(newVal.text, newVal.voice_profile)
+  }
+  if (active !== effectSelectRef.value) {
+    localEffect.value = resolveCurrentEffect(newVal.text, newVal.voice_effect)
   }
 }, { deep: true })
 
@@ -259,20 +358,13 @@ function onVoiceChange() {
   const selected = localVoice.value
   if (!selected) return
 
-  const isEdge = selected === 'Male' || selected === 'Female'
-  const tag = isEdge ? (selected === 'Female' ? '[F]' : '[M]') : `[${selected}]`
-
-  let updatedText = localText.value || ''
-  if (/^\[[^\[\]]+\]\s*/.test(updatedText)) {
-    updatedText = updatedText.replace(/^\[[^\[\]]+\]\s*/, `${tag} `)
-  } else {
-    updatedText = `${tag} ${updatedText.trimStart()}`
-  }
+  const updatedText = formatTextWithTags(localText.value, selected, localEffect.value)
   localText.value = updatedText
 
   emit('update-entry', {
     ...props.entry,
     voice_profile: selected,
+    voice_effect: localEffect.value,
     text: updatedText
   }, true)
 }
@@ -281,15 +373,37 @@ function onVoiceBlur() {
   onVoiceChange()
 }
 
+function onEffectChange() {
+  const selectedEffect = localEffect.value || 'none'
+  const updatedText = formatTextWithTags(localText.value, localVoice.value, selectedEffect)
+  localText.value = updatedText
+
+  emit('update-entry', {
+    ...props.entry,
+    voice_profile: localVoice.value,
+    voice_effect: selectedEffect,
+    text: updatedText
+  }, true)
+}
+
+function onEffectBlur() {
+  onEffectChange()
+}
+
 function onTextBlur() {
-  const resolved = resolveCurrentVoice(localText.value, props.entry.voice_profile)
-  if (resolved !== localVoice.value) {
-    localVoice.value = resolved
+  const resolvedVoice = resolveCurrentVoice(localText.value, props.entry.voice_profile)
+  if (resolvedVoice !== localVoice.value) {
+    localVoice.value = resolvedVoice
+  }
+  const resolvedEffect = detectEffectFromText(localText.value) ?? 'none'
+  if (resolvedEffect !== localEffect.value) {
+    localEffect.value = resolvedEffect
   }
   emit('update-entry', {
     ...props.entry,
     text: localText.value,
-    voice_profile: localVoice.value
+    voice_profile: localVoice.value,
+    voice_effect: localEffect.value
   }, true)
 }
 
@@ -297,15 +411,22 @@ function onTextChange() {
   onTextBlur()
 }
 
+let activePreviewAudio: HTMLAudioElement | null = null
+
 function previewAudio() {
+  if (activePreviewAudio) {
+    activePreviewAudio.pause()
+    activePreviewAudio = null
+  }
   const projPath = useProject().currentProject.value?.chunks?.[0]?.filepath
   let baseFolder = `D:/movies-dubber/${props.projectId}`
   if (projPath) {
     baseFolder = projPath.replace(/[\\/]chunks[\\/].*$/, '')
   }
   const ttsPath = `${baseFolder}/tts/chunk_${props.chunkIndex}_entry_${props.entry.id}.mp3`
-  const audioUrl = api.getMediaStreamUrl(ttsPath)
+  const audioUrl = api.getMediaStreamUrl(ttsPath, Date.now())
   const audio = new Audio(audioUrl)
+  activePreviewAudio = audio
   audio.play().catch((err) => {
     console.warn('Could not play TTS audio directly (might need regeneration first):', err)
     emit('regenerate-audio', props.entry)
@@ -395,6 +516,31 @@ function previewAudio() {
   width: 140px;
 
   .voice-select {
+    width: 100%;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 5px 6px;
+    font-size: 12px;
+    color: var(--text-main);
+    outline: none;
+    cursor: pointer;
+
+    &:focus {
+      border-color: var(--primary);
+    }
+
+    option {
+      background: var(--bg-surface);
+      color: var(--text-main);
+    }
+  }
+}
+
+.col-effect {
+  width: 165px;
+
+  .effect-select {
     width: 100%;
     background: var(--bg-card);
     border: 1px solid var(--border-color);

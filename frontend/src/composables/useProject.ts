@@ -250,7 +250,8 @@ export function useProject() {
         entry.text,
         entry.voice_profile,
         ttsEngine,
-        defaultCharacter
+        defaultCharacter,
+        entry.voice_effect
       )
       return audioPath
     } catch (err: any) {

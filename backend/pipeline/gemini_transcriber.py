@@ -5,6 +5,11 @@ import time
 from typing import List, Dict, Any, Optional
 from google import genai
 import pysrt
+from backend.pipeline.voice_effects import (
+    extract_effect_tag,
+    normalize_voice_effect,
+    strip_effect_tags,
+)
 
 # Ensure UTF-8 stdout/stderr on Windows to prevent charmap UnicodeEncodeErrors
 if hasattr(sys.stdout, "reconfigure"):
@@ -491,6 +496,8 @@ def parse_srt(srt_text: str, default_voice: str = "Male") -> List[Dict[str, Any]
             else:
                 voice_profile = default_voice or "Male"
 
+        voice_effect = extract_effect_tag(text)
+
         entries.append({
             "id": entry_id,
             "start": start_str,
@@ -498,7 +505,8 @@ def parse_srt(srt_text: str, default_voice: str = "Male") -> List[Dict[str, Any]
             "start_ms": start_ms,
             "end_ms": end_ms,
             "text": text,
-            "voice_profile": voice_profile
+            "voice_profile": voice_profile,
+            "voice_effect": voice_effect,
         })
         entry_id += 1
 
@@ -626,11 +634,20 @@ def format_srt(entries: List[Dict[str, Any]]) -> str:
         else:
             tag = f"[{voice_raw}]"
 
-        # Ensure text is prefixed with the single matching [x] tag
+        effect_raw = entry.get("voice_effect")
+        if effect_raw is not None:
+            effect = normalize_voice_effect(effect_raw)
+        else:
+            effect = extract_effect_tag(text)
+
+        text = strip_effect_tags(text)
+        tag_prefix = f"{tag}[{effect}]" if effect != "none" else tag
+
+        # Ensure text is prefixed with the single matching [x] tag (and [effect] if active)
         if re.match(r"^\[[^\[\]]+\]\s*", text):
-            text = re.sub(r"^\[[^\[\]]+\]\s*", f"{tag} ", text)
+            text = re.sub(r"^\[[^\[\]]+\]\s*", f"{tag_prefix} ", text)
         elif not text.startswith("["):
-            text = f"{tag} {text}"
+            text = f"{tag_prefix} {text}"
 
         lines.append(text)
         lines.append("")

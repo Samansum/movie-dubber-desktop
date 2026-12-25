@@ -708,6 +708,7 @@ class ProjectManager:
         voice_profile: str,
         tts_engine: str = "edge-tts",
         default_character: Optional[str] = None,
+        voice_effect: Optional[str] = None,
     ) -> str:
         """Regenerates a single SRT entry audio file with Edge-TTS or VoxCPM2."""
         job_key = f"{project_id}_entry_{chunk_index}_{entry_id}"
@@ -722,6 +723,11 @@ class ProjectManager:
             entry_tts_path = str(tts_dir / f"chunk_{chunk_index}_entry_{entry_id}.mp3")
             
             from backend.pipeline.voxcpm_engine import generate_voxcpm_audio, is_voxcpm_character_tag
+            from backend.pipeline.voice_effects import extract_effect_tag, normalize_voice_effect
+
+            resolved_effect = normalize_voice_effect(
+                voice_effect if voice_effect is not None else extract_effect_tag(text)
+            )
 
             char_tag = is_voxcpm_character_tag(text, voice_profile)
             if char_tag:
@@ -730,6 +736,7 @@ class ProjectManager:
                     output_path=entry_tts_path,
                     voice_profile=voice_profile,
                     default_character=char_tag or default_character,
+                    voice_effect=resolved_effect,
                 )
             else:
                 generate_tts_audio(
@@ -737,7 +744,8 @@ class ProjectManager:
                     output_path=entry_tts_path,
                     voice_profile=voice_profile,
                     custom_male=settings.male_voice,
-                    custom_female=settings.female_voice
+                    custom_female=settings.female_voice,
+                    voice_effect=resolved_effect,
                 )
 
             # If chunk dubbed audio already exists, re-align chunk so the newly regenerated audio is embedded immediately

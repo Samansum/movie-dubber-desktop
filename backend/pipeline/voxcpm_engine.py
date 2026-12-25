@@ -20,6 +20,12 @@ from backend.pipeline.tts_engine import (
     has_speakable_content,
     save_entry_metadata,
 )
+from backend.pipeline.voice_effects import (
+    VALID_EFFECT_IDS,
+    apply_voice_effect,
+    extract_effect_tag,
+    normalize_voice_effect,
+)
 
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"}
 _GENDER_TAGS = {"m", "f", "male", "female", "my", "fy", "mm", "fm", "mo", "fo", "mb", "fb", "?"}
@@ -57,7 +63,7 @@ def extract_character_tag(text: str, known_characters: Optional[List[str]] = Non
     known_map = {c.lower(): c for c in (known_characters or [])}
     for match in re.finditer(r"\[([^\[\]]+)\]", text):
         raw = match.group(1).strip()
-        if not raw or raw.lower() in _GENDER_TAGS:
+        if not raw or raw.lower() in _GENDER_TAGS or raw.lower() in VALID_EFFECT_IDS:
             continue
         if known_map:
             if raw.lower() in known_map:
@@ -179,6 +185,7 @@ def generate_voxcpm_audio(
     voice_profile: str = "Male",
     default_character: Optional[str] = None,
     pcm_path: Optional[str] = None,
+    voice_effect: Optional[str] = None,
 ) -> str:
     """
     Generate a single TTS entry sequentially using VoxCPM2 voice cloning.
@@ -188,13 +195,17 @@ def generate_voxcpm_audio(
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
 
+    resolved_effect = normalize_voice_effect(
+        voice_effect if voice_effect is not None else extract_effect_tag(text)
+    )
+
     clean_text = clean_text_for_tts(text)
     if not clean_text or not has_speakable_content(clean_text):
         _write_silence_sync(output_path, 500)
         if pcm_path:
             os.makedirs(os.path.dirname(pcm_path), exist_ok=True)
             Path(pcm_path).write_bytes(b"\x00" * (SAMPLE_RATE // 2 * 2))
-        save_entry_metadata(output_path, voice_profile, text)
+        save_entry_metadata(output_path, voice_profile, text, voice_effect=resolved_effect)
         return output_path
 
     ref_audio_path = resolve_character_audio_path(text, default_character=default_character)
@@ -211,6 +222,7 @@ def generate_voxcpm_audio(
     ffmpeg = find_ffmpeg()
     uid = uuid.uuid4().hex[:10]
     tmp_wav = output_path + f".tmp_{uid}.wav"
+    tmp_fx_wav = output_path + f".tmp_fx_{uid}.wav"
     tmp_mp3 = output_path + f".tmp_{uid}.mp3"
     tmp_pcm = (pcm_path + f".tmp_{uid}.pcm") if pcm_path else None
 
@@ -232,6 +244,11 @@ def generate_voxcpm_audio(
             sample_rate = getattr(getattr(model, "tts_model", None), "sample_rate", SAMPLE_RATE)
 
         _write_wav_pcm16(tmp_wav, wav, sample_rate)
+
+        if resolved_effect != "none":
+            if apply_voice_effect(ffmpeg, tmp_wav, tmp_fx_wav, resolved_effect, SAMPLE_RATE):
+                _move_into_place(tmp_fx_wav, tmp_wav)
+
         _encode_wav_to_mp3(ffmpeg, tmp_wav, tmp_mp3)
 
         if not os.path.exists(tmp_mp3) or os.path.getsize(tmp_mp3) <= 100:
@@ -242,9 +259,10 @@ def generate_voxcpm_audio(
             _move_into_place(tmp_pcm, pcm_path)  # type: ignore[arg-type]
 
         _move_into_place(tmp_mp3, output_path)
-        save_entry_metadata(output_path, voice_profile, text)
+        save_entry_metadata(output_path, voice_profile, text, voice_effect=resolved_effect)
         return output_path
     finally:
         _safe_remove(tmp_wav)
+        _safe_remove(tmp_fx_wav)
         _safe_remove(tmp_mp3)
         _safe_remove(tmp_pcm)

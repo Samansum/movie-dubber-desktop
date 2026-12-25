@@ -8,6 +8,7 @@ export interface SrtEntry {
   end_ms: number
   text: string
   voice_profile: 'Male' | 'Female' | string
+  voice_effect?: string
   loading?: boolean
 }
 

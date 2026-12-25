@@ -282,6 +282,7 @@ app.whenReady().then(async () => {
               'Accept-Ranges': 'bytes',
               'Content-Length': String(chunkSize),
               'Content-Type': mimeType,
+              'Cache-Control': 'no-store, no-cache, must-revalidate',
               'Access-Control-Allow-Origin': '*'
             }
           })
@@ -296,6 +297,7 @@ app.whenReady().then(async () => {
           'Accept-Ranges': 'bytes',
           'Content-Length': String(fileSize),
           'Content-Type': mimeType,
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
           'Access-Control-Allow-Origin': '*'
         }
       })

@@ -61,6 +61,7 @@ class RegenerateEntryAudioRequest(BaseModel):
     voice_profile: str = "Male"
     tts_engine: str = "edge-tts"
     default_character: Optional[str] = None
+    voice_effect: Optional[str] = None
 
 class ClearChunkCacheRequest(BaseModel):
     chunk_index: int
@@ -182,6 +183,7 @@ def regenerate_entry_audio(project_id: str, data: RegenerateEntryAudioRequest) -
             voice_profile=data.voice_profile,
             tts_engine=data.tts_engine,
             default_character=data.default_character,
+            voice_effect=data.voice_effect,
         )
         return {"success": True, "audio_path": path}
     except Exception as e:
@@ -365,6 +367,7 @@ async def stream_media(request: Request, path: str) -> Stream:
             "Content-Range": f"bytes {start}-{end}/{file_size}",
             "Accept-Ranges": "bytes",
             "Content-Length": str(chunk_size),
+            "Cache-Control": "no-store, no-cache, must-revalidate",
         }
         return Stream(iterfile(), status_code=206, headers=headers, media_type=content_type)
     else:
@@ -376,6 +379,7 @@ async def stream_media(request: Request, path: str) -> Stream:
         headers = {
             "Accept-Ranges": "bytes",
             "Content-Length": str(file_size),
+            "Cache-Control": "no-store, no-cache, must-revalidate",
         }
         return Stream(iterfile(), status_code=200, headers=headers, media_type=content_type)
 

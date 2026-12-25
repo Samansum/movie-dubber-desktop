@@ -23,6 +23,7 @@ from backend.pipeline.gemini_transcriber import (
     ms_to_srt_time,
     srt_time_to_ms,
 )
+from backend.pipeline.voice_effects import extract_effect_tag, normalize_voice_effect
 
 MAX_SPEEDUP = 1.75
 
@@ -224,7 +225,10 @@ def build_chunk_dubbed_audio(
         entry_paths[idx] = (entry_tts_path, entry_pcm_path)
 
         voice_profile = entry.get("voice_profile", "Male")
-        is_current = is_entry_audio_valid_and_current(entry_tts_path, voice_profile, text)
+        voice_effect = normalize_voice_effect(entry.get("voice_effect") or extract_effect_tag(text))
+        is_current = is_entry_audio_valid_and_current(
+            entry_tts_path, voice_profile, text, voice_effect=voice_effect
+        )
 
         if force_tts or not is_current:
             if os.path.exists(entry_tts_path) and (force_tts or os.path.getsize(entry_tts_path) <= 100):
@@ -243,6 +247,7 @@ def build_chunk_dubbed_audio(
                 "output_path": entry_tts_path,
                 "pcm_path": entry_pcm_path,
                 "voice_profile": voice_profile,
+                "voice_effect": voice_effect,
                 "custom_male": male_voice,
                 "custom_female": female_voice,
                 "char_tag": is_voxcpm_character_tag(text, voice_profile, known_characters),
@@ -267,6 +272,7 @@ def build_chunk_dubbed_audio(
                 voice_profile=task.get("voice_profile", "Male"),
                 default_character=task.get("char_tag") or default_character,
                 pcm_path=task.get("pcm_path"),
+                voice_effect=task.get("voice_effect"),
             )
 
     # Phase 3: Post-batch verification & parallel PCM decode for any cached MP3s missing fresh PCM
@@ -277,8 +283,9 @@ def build_chunk_dubbed_audio(
         entry_tts_path, entry_pcm_path = entry_paths[idx]
         text = (entry.get("text") or "").strip()
         voice_profile = entry.get("voice_profile", "Male")
+        voice_effect = normalize_voice_effect(entry.get("voice_effect") or extract_effect_tag(text))
 
-        if not is_entry_audio_valid_and_current(entry_tts_path, voice_profile, text):
+        if not is_entry_audio_valid_and_current(entry_tts_path, voice_profile, text, voice_effect=voice_effect):
             entry_id = _entry_id_for(entry, idx)
             print(f"[SRT Group {chunk_index + 1}] Recovering missing/outdated TTS for entry {entry_id}...")
             char_tag = is_voxcpm_character_tag(text, voice_profile, known_characters)
@@ -289,6 +296,7 @@ def build_chunk_dubbed_audio(
                     voice_profile=voice_profile,
                     default_character=char_tag,
                     pcm_path=entry_pcm_path,
+                    voice_effect=voice_effect,
                 )
             else:
                 generate_tts_audio(
@@ -298,6 +306,7 @@ def build_chunk_dubbed_audio(
                     custom_male=male_voice,
                     custom_female=female_voice,
                     pcm_path=entry_pcm_path,
+                    voice_effect=voice_effect,
                 )
 
         need_decode = (

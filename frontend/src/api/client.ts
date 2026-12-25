@@ -128,7 +128,8 @@ export const api = {
     text: string,
     voiceProfile: string,
     ttsEngine: TtsEngine = 'edge-tts',
-    defaultCharacter?: string
+    defaultCharacter?: string,
+    voiceEffect?: string
   ): Promise<string> {
     const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/regenerate-entry-audio`, {
       method: 'POST',
@@ -139,7 +140,8 @@ export const api = {
         text,
         voice_profile: voiceProfile,
         tts_engine: ttsEngine,
-        default_character: defaultCharacter
+        default_character: defaultCharacter,
+        voice_effect: voiceEffect
       })
     })
     if (!res.ok) {
@@ -220,13 +222,16 @@ export const api = {
     return res.json()
   },
 
-  getMediaStreamUrl(filePath: string): string {
+  getMediaStreamUrl(filePath: string, cacheBust?: string | number): string {
     if (!filePath) return ''
+    const bustSuffix = cacheBust !== undefined ? `${cacheBust}` : ''
     // In Electron, stream directly from disk via native media protocol for zero backend latency and no freezing
     if (typeof window !== 'undefined' && (window as any).electronAPI?.isElectron) {
       const normalized = filePath.replace(/\\/g, '/')
-      return `media://local/${encodeURI(normalized)}`
+      const base = `media://local/${encodeURI(normalized)}`
+      return bustSuffix ? `${base}?t=${encodeURIComponent(bustSuffix)}` : base
     }
-    return `${BASE_URL}/api/media/stream?path=${encodeURIComponent(filePath)}`
+    const base = `${BASE_URL}/api/media/stream?path=${encodeURIComponent(filePath)}`
+    return bustSuffix ? `${base}&t=${encodeURIComponent(bustSuffix)}` : base
   }
 }

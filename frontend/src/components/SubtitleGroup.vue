@@ -141,6 +141,7 @@
               <th v-if="showSrtTimeColumns" class="col-time">End</th>
               <th class="col-text">Subtitle Text</th>
               <th class="col-voice">Voice</th>
+              <th class="col-effect">Effect</th>
               <th class="col-actions">Actions</th>
             </tr>
           </thead>
@@ -505,6 +506,7 @@ function onUpdateEntry(idx: number, updated: SrtEntry, immediate = true) {
     current.start !== newEntry.start ||
     current.end !== newEntry.end ||
     current.voice_profile !== newEntry.voice_profile ||
+    (current.voice_effect || 'none') !== (newEntry.voice_effect || 'none') ||
     current.text !== newEntry.text
 
   entries.value[idx] = newEntry
@@ -532,7 +534,8 @@ function addNewEntry() {
     start_ms: newStartMs,
     end_ms: newEndMs,
     text: '',
-    voice_profile: 'Male'
+    voice_profile: 'Male',
+    voice_effect: 'none'
   }
   entries.value.push(newEntry)
   triggerSave(true)

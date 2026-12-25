@@ -15,6 +15,11 @@ from typing import List, Dict, Any, Optional
 import edge_tts
 from pydub import AudioSegment
 from backend.pipeline.gemini_transcriber import strip_srt_timestamps_from_text
+from backend.pipeline.voice_effects import (
+    apply_voice_effect,
+    extract_effect_tag,
+    normalize_voice_effect,
+)
 
 SAMPLE_RATE = 24000  # Edge TTS native sample rate
 MALE_VOICE = "km-KH-PisethNeural"
@@ -124,21 +129,29 @@ def get_voice_for_profile(voice_profile: str, custom_male: str = None, custom_fe
     return custom_male or MALE_VOICE
 
 
-def get_entry_content_key(voice_profile: str, text: str) -> str:
-    """Creates a unique deterministic key for checking whether cached audio matches current text and voice."""
+def get_entry_content_key(voice_profile: str, text: str, voice_effect: Optional[str] = None) -> str:
+    """Creates a unique deterministic key for checking whether cached audio matches current text, voice, and effect."""
     cleaned = clean_text_for_tts(text)
     profile = (voice_profile or "").strip().lower()
+    effect = normalize_voice_effect(voice_effect if voice_effect is not None else extract_effect_tag(text))
+    if effect != "none":
+        return f"{profile}::{effect}::{cleaned}"
     return f"{profile}::{cleaned}"
 
 
-def save_entry_metadata(output_path: str, voice_profile: str, text: str) -> None:
+def save_entry_metadata(
+    output_path: str,
+    voice_profile: str,
+    text: str,
+    voice_effect: Optional[str] = None,
+) -> None:
     """
-    Saves a small .meta file alongside the mp3 storing voice profile and cleaned text.
+    Saves a small .meta file alongside the mp3 storing voice profile, effect, and cleaned text.
     NOTE: always pass the ORIGINAL entry text here (the key function cleans it itself),
     otherwise the stored key can differ from the key computed at validation time.
     """
     meta_path = output_path + ".meta"
-    key = get_entry_content_key(voice_profile, text)
+    key = get_entry_content_key(voice_profile, text, voice_effect=voice_effect)
     try:
         with open(meta_path, "w", encoding="utf-8") as f:
             f.write(key)
@@ -146,17 +159,22 @@ def save_entry_metadata(output_path: str, voice_profile: str, text: str) -> None
         pass
 
 
-def is_entry_audio_valid_and_current(output_path: str, voice_profile: str, text: str) -> bool:
+def is_entry_audio_valid_and_current(
+    output_path: str,
+    voice_profile: str,
+    text: str,
+    voice_effect: Optional[str] = None,
+) -> bool:
     """
     Validates whether an entry audio file exists, has valid audio size (>100 bytes),
-    and matches the current text and voice profile.
+    and matches the current text, voice profile, and voice effect.
     If the file exists and is valid but has no .meta file (legacy file), creates .meta
     so future edits will trigger regeneration.
     """
     if not os.path.exists(output_path) or os.path.getsize(output_path) <= 100:
         return False
     meta_path = output_path + ".meta"
-    current_key = get_entry_content_key(voice_profile, text)
+    current_key = get_entry_content_key(voice_profile, text, voice_effect=voice_effect)
     if os.path.exists(meta_path):
         try:
             with open(meta_path, "r", encoding="utf-8") as f:
@@ -166,7 +184,7 @@ def is_entry_audio_valid_and_current(output_path: str, voice_profile: str, text:
             return True
     else:
         # Legacy file exists and > 100 bytes; initialize .meta
-        save_entry_metadata(output_path, voice_profile, text)
+        save_entry_metadata(output_path, voice_profile, text, voice_effect=voice_effect)
         return True
 
 
@@ -219,15 +237,19 @@ async def generate_tts_audio_async(
     silent_on_fail: bool = True,
     pcm_path: Optional[str] = None,
     ffmpeg: Optional[str] = None,
+    voice_effect: Optional[str] = None,
 ) -> str:
     """
-    Generates one entry with Edge-TTS, optionally decoding to 24kHz mono PCM in the same step
-    to both validate the download and avoid redundant decode passes during timeline assembly.
+    Generates one entry with Edge-TTS, optionally applying a voice effect filter and
+    decoding to 24kHz mono PCM in the same step to validate and cache the audio.
     """
     output_dir = os.path.dirname(output_path)
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
     voice = get_voice_for_profile(voice_profile, custom_male, custom_female)
+    resolved_effect = normalize_voice_effect(
+        voice_effect if voice_effect is not None else extract_effect_tag(text)
+    )
 
     clean_text = clean_text_for_tts(text)
     if not clean_text or not has_speakable_content(clean_text):
@@ -236,19 +258,21 @@ async def generate_tts_audio_async(
             os.makedirs(os.path.dirname(pcm_path), exist_ok=True)
             # 500ms of 16-bit 24kHz mono silence
             Path(pcm_path).write_bytes(b"\x00" * (SAMPLE_RATE // 2 * 2))
-        save_entry_metadata(output_path, voice_profile, text)
+        save_entry_metadata(output_path, voice_profile, text, voice_effect=resolved_effect)
         return output_path
 
     if os.path.exists(output_path) and os.path.getsize(output_path) <= 100:
         _safe_remove(output_path)
 
     tmp_path = output_path + f".tmp_{uuid.uuid4().hex[:10]}.mp3"
+    tmp_fx_path = output_path + f".tmp_fx_{uuid.uuid4().hex[:10]}.mp3"
     tmp_pcm = (pcm_path + f".tmp_{uuid.uuid4().hex[:10]}.pcm") if pcm_path else None
     last_err: Optional[Exception] = None
 
     for attempt in range(1, max_retries + 1):
         try:
             _safe_remove(tmp_path)
+            _safe_remove(tmp_fx_path)
             _safe_remove(tmp_pcm)
 
             await _request_edge_tts(clean_text, voice, tmp_path)
@@ -256,16 +280,25 @@ async def generate_tts_audio_async(
             if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) <= 100:
                 raise RuntimeError("Edge-TTS produced invalid or empty audio (<100 bytes).")
 
+            if resolved_effect != "none":
+                fx_ffmpeg = ffmpeg or find_ffmpeg()
+                applied = await asyncio.to_thread(
+                    apply_voice_effect, fx_ffmpeg, tmp_path, tmp_fx_path, resolved_effect, SAMPLE_RATE
+                )
+                if applied:
+                    _move_into_place(tmp_fx_path, tmp_path)
+
             if tmp_pcm and ffmpeg:
                 await asyncio.to_thread(decode_to_pcm, ffmpeg, tmp_path, tmp_pcm)
                 _move_into_place(tmp_pcm, pcm_path)  # type: ignore[arg-type]
 
             _move_into_place(tmp_path, output_path)
-            save_entry_metadata(output_path, voice_profile, text)
+            save_entry_metadata(output_path, voice_profile, text, voice_effect=resolved_effect)
             return output_path
         except Exception as e:
             last_err = e
             _safe_remove(tmp_path)
+            _safe_remove(tmp_fx_path)
             _safe_remove(tmp_pcm)
             err_text = str(e) or type(e).__name__
             print(f"  [TTS Retry] Attempt {attempt}/{max_retries} failed for '{clean_text[:35]}...': {err_text}")
@@ -281,7 +314,7 @@ async def generate_tts_audio_async(
     if pcm_path:
         os.makedirs(os.path.dirname(pcm_path), exist_ok=True)
         Path(pcm_path).write_bytes(b"\x00" * (SAMPLE_RATE * 2))
-    save_entry_metadata(output_path, voice_profile, text)
+    save_entry_metadata(output_path, voice_profile, text, voice_effect=resolved_effect)
     return output_path
 
 
@@ -319,6 +352,7 @@ def generate_tts_audio(
     custom_female: str = None,
     max_retries: int = MAX_TTS_RETRIES,
     pcm_path: Optional[str] = None,
+    voice_effect: Optional[str] = None,
 ) -> str:
     """Synchronous wrapper for generating a single edge-tts audio file."""
     ffmpeg = find_ffmpeg() if pcm_path else None
@@ -332,6 +366,7 @@ def generate_tts_audio(
             max_retries=max_retries,
             pcm_path=pcm_path,
             ffmpeg=ffmpeg,
+            voice_effect=voice_effect,
         )
     )
 
@@ -372,6 +407,7 @@ def _run_threaded_pass(
                         silent_on_fail=silent_on_fail,
                         pcm_path=item.get("pcm_path"),
                         ffmpeg=ffmpeg,
+                        voice_effect=item.get("voice_effect"),
                     )
                 )
             except Exception:
