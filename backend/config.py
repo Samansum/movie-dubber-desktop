@@ -21,6 +21,8 @@ class AppSettings(BaseModel):
     silence_threshold_db: float = -30.0
     min_silence_duration: float = 0.5
     chunk_audio_gain_db: float = 10.0
+    voxcpm_characters_dir: str = r"D:\old work\characters"
+    voxcpm_model_id: str = "openbmb/VoxCPM2"
 
 def get_settings() -> AppSettings:
     settings = AppSettings()

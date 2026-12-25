@@ -1,3 +1,5 @@
+export type TtsEngine = 'edge-tts' | 'voxcpm2'
+
 export interface SrtEntry {
   id: number
   start: string
@@ -28,6 +30,7 @@ export interface ChunkMeta {
   dubbed_audio_path?: string
   isRegeneratingSub?: boolean
   isGeneratingAudio?: boolean
+  tts_engine?: TtsEngine
 }
 
 export interface Project {
@@ -91,6 +94,7 @@ export interface AppSettings {
   male_voice: string
   female_voice: string
   chunk_target_seconds: number
+  voxcpm_characters_dir?: string
 }
 
 declare global {

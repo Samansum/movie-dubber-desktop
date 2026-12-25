@@ -590,7 +590,9 @@ class ProjectManager:
         project_id: str,
         chunk_index: int,
         force: bool = False,
-        max_workers: int = 10
+        max_workers: int = 10,
+        tts_engine: str = "edge-tts",
+        default_character: Optional[str] = None,
     ) -> str:
         """
         Generates individual SRT entries audio with multi-threading,
@@ -655,7 +657,9 @@ class ProjectManager:
                 female_voice=settings.female_voice,
                 force_tts=force,
                 max_workers=max_workers,
-                gain_db=getattr(settings, "chunk_audio_gain_db", 10.0)
+                gain_db=getattr(settings, "chunk_audio_gain_db", 10.0),
+                tts_engine=tts_engine,
+                default_character=default_character,
             )
 
             # Update chunk status in project.json under lock
@@ -685,9 +689,11 @@ class ProjectManager:
         chunk_index: int,
         entry_id: int,
         text: str,
-        voice_profile: str
+        voice_profile: str,
+        tts_engine: str = "edge-tts",
+        default_character: Optional[str] = None,
     ) -> str:
-        """Regenerates a single SRT entry audio file with edge-tts."""
+        """Regenerates a single SRT entry audio file with Edge-TTS or VoxCPM2."""
         job_key = f"{project_id}_entry_{chunk_index}_{entry_id}"
         with self._jobs_lock:
             self._active_audio_jobs.add(job_key)
@@ -699,19 +705,34 @@ class ProjectManager:
             
             entry_tts_path = str(tts_dir / f"chunk_{chunk_index}_entry_{entry_id}.mp3")
             
-            generate_tts_audio(
-                text=text,
-                output_path=entry_tts_path,
-                voice_profile=voice_profile,
-                custom_male=settings.male_voice,
-                custom_female=settings.female_voice
-            )
+            if (tts_engine or "").strip().lower() == "voxcpm2":
+                from backend.pipeline.voxcpm_engine import generate_voxcpm_audio
+                generate_voxcpm_audio(
+                    text=text,
+                    output_path=entry_tts_path,
+                    voice_profile=voice_profile,
+                    default_character=default_character,
+                )
+            else:
+                generate_tts_audio(
+                    text=text,
+                    output_path=entry_tts_path,
+                    voice_profile=voice_profile,
+                    custom_male=settings.male_voice,
+                    custom_female=settings.female_voice
+                )
 
             # If chunk dubbed audio already exists, re-align chunk so the newly regenerated audio is embedded immediately
             dubbed_file = project_dir / "dubbed_chunks" / f"dubbed_chunk_{chunk_index}.wav"
             if dubbed_file.exists():
                 try:
-                    self.generate_chunk_audio(project_id, chunk_index, force=False)
+                    self.generate_chunk_audio(
+                        project_id,
+                        chunk_index,
+                        force=False,
+                        tts_engine=tts_engine,
+                        default_character=default_character,
+                    )
                 except Exception as e:
                     print(f"Warning: Failed to update chunk dubbed audio after regenerating entry {entry_id}: {e}")
 
@@ -719,6 +740,72 @@ class ProjectManager:
         finally:
             with self._jobs_lock:
                 self._active_audio_jobs.discard(job_key)
+
+    def clear_chunk_cache(self, project_id: str, chunk_index: int) -> Dict[str, Any]:
+        """
+        Deletes cached TTS and temp PCM files for a single SRT chunk so all entries
+        in that chunk can be freshly regenerated.
+        """
+        project_dir = self.base_dir / project_id
+        if not project_dir.exists():
+            raise FileNotFoundError(f"Project {project_id} not found.")
+
+        deleted_files = 0
+        freed_bytes = 0
+
+        tts_dir = project_dir / "tts"
+        if tts_dir.exists():
+            for item in tts_dir.glob(f"chunk_{chunk_index}_entry_*"):
+                if item.is_file():
+                    try:
+                        freed_bytes += item.stat().st_size
+                        item.unlink()
+                        deleted_files += 1
+                    except Exception as e:
+                        print(f"Error removing cached tts file {item}: {e}")
+
+        temp_dir = project_dir / "temp"
+        if temp_dir.exists():
+            for pattern in (f"chunk_{chunk_index}_entry_*", f"adj_chunk_{chunk_index}_entry_*"):
+                for item in temp_dir.glob(pattern):
+                    if item.is_file():
+                        try:
+                            freed_bytes += item.stat().st_size
+                            item.unlink()
+                            deleted_files += 1
+                        except Exception as e:
+                            print(f"Error removing cached temp file {item}: {e}")
+
+        dubbed_file = project_dir / "dubbed_chunks" / f"dubbed_chunk_{chunk_index}.wav"
+        if dubbed_file.exists() and dubbed_file.is_file():
+            try:
+                freed_bytes += dubbed_file.stat().st_size
+                dubbed_file.unlink()
+                deleted_files += 1
+            except Exception as e:
+                print(f"Error removing chunk dubbed audio {dubbed_file}: {e}")
+
+        project_json_path = project_dir / "project.json"
+        if project_json_path.exists():
+            with self._project_lock:
+                try:
+                    with open(project_json_path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    data["updated_at"] = datetime.now().isoformat()
+                    for ch in data.get("chunks", []):
+                        if ch.get("chunk_index") == chunk_index:
+                            ch["has_dubbed_audio"] = False
+                    with open(project_json_path, "w", encoding="utf-8") as f:
+                        json.dump(data, f, indent=2)
+                except Exception as e:
+                    print(f"Error updating project.json after clearing chunk cache: {e}")
+
+        return {
+            "success": True,
+            "chunk_index": chunk_index,
+            "deleted_files": deleted_files,
+            "freed_bytes": freed_bytes,
+        }
 
     def clear_project_cache(self, project_id: str) -> Dict[str, Any]:
         """

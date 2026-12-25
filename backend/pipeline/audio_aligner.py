@@ -13,6 +13,7 @@ from backend.pipeline.tts_engine import (
     generate_tts_audio,
     is_entry_audio_valid_and_current,
 )
+from backend.pipeline.voxcpm_engine import generate_voxcpm_audio
 from backend.pipeline.gemini_transcriber import (
     fix_srt_entry_timestamps,
     ms_to_srt_time,
@@ -178,6 +179,8 @@ def build_chunk_dubbed_audio(
     force_tts: bool = False,
     max_workers: int = 10,
     gain_db: float = 10.0,
+    tts_engine: str = "edge-tts",
+    default_character: Optional[str] = None,
 ) -> str:
     """
     Creates blank audio matching the exact chunk duration, then overlays synthesized SRT entries
@@ -238,10 +241,23 @@ def build_chunk_dubbed_audio(
                 "custom_female": female_voice,
             })
 
-    # Phase 2: Parallel TTS generation + immediate PCM decode
+    # Phase 2: TTS generation + immediate PCM decode
+    is_voxcpm = (tts_engine or "").strip().lower() == "voxcpm2"
     if missing_tts_tasks:
-        print(f"[SRT Group {chunk_index + 1}] Multi-threaded TTS: generating {len(missing_tts_tasks)} entries with {max_workers} threads...")
-        generate_batch_tts(missing_tts_tasks, max_workers=max_workers)
+        if is_voxcpm:
+            print(f"[SRT Group {chunk_index + 1}] Single-threaded VoxCPM2 TTS: generating {len(missing_tts_tasks)} entries sequentially...")
+            for seq_idx, task in enumerate(missing_tts_tasks, start=1):
+                print(f"[SRT Group {chunk_index + 1}] VoxCPM2 entry {seq_idx}/{len(missing_tts_tasks)}...")
+                generate_voxcpm_audio(
+                    text=task["text"],
+                    output_path=task["output_path"],
+                    voice_profile=task.get("voice_profile", "Male"),
+                    default_character=default_character,
+                    pcm_path=task.get("pcm_path"),
+                )
+        else:
+            print(f"[SRT Group {chunk_index + 1}] Multi-threaded TTS: generating {len(missing_tts_tasks)} entries with {max_workers} threads...")
+            generate_batch_tts(missing_tts_tasks, max_workers=max_workers)
 
     # Phase 3: Post-batch verification & parallel PCM decode for any cached MP3s missing fresh PCM
     decode_tasks = []
@@ -255,14 +271,23 @@ def build_chunk_dubbed_audio(
         if not is_entry_audio_valid_and_current(entry_tts_path, voice_profile, text):
             entry_id = _entry_id_for(entry, idx)
             print(f"[SRT Group {chunk_index + 1}] Recovering missing/outdated TTS for entry {entry_id}...")
-            generate_tts_audio(
-                text=text,
-                output_path=entry_tts_path,
-                voice_profile=voice_profile,
-                custom_male=male_voice,
-                custom_female=female_voice,
-                pcm_path=entry_pcm_path,
-            )
+            if is_voxcpm:
+                generate_voxcpm_audio(
+                    text=text,
+                    output_path=entry_tts_path,
+                    voice_profile=voice_profile,
+                    default_character=default_character,
+                    pcm_path=entry_pcm_path,
+                )
+            else:
+                generate_tts_audio(
+                    text=text,
+                    output_path=entry_tts_path,
+                    voice_profile=voice_profile,
+                    custom_male=male_voice,
+                    custom_female=female_voice,
+                    pcm_path=entry_pcm_path,
+                )
 
         need_decode = (
             not os.path.exists(entry_pcm_path)

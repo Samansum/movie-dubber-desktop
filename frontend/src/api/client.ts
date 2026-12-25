@@ -1,4 +1,4 @@
-import type { Project, ProjectSummary, AppSettings, SrtEntry, BackgroundStatusResponse } from '../types'
+import type { Project, ProjectSummary, AppSettings, SrtEntry, BackgroundStatusResponse, TtsEngine } from '../types'
 
 const BASE_URL = 'http://127.0.0.1:8765'
 
@@ -83,11 +83,22 @@ export const api = {
     return data.entries
   },
 
-  async generateChunkAudio(projectId: string, chunkIndex: number, force: boolean = false): Promise<string> {
+  async generateChunkAudio(
+    projectId: string,
+    chunkIndex: number,
+    force: boolean = false,
+    ttsEngine: TtsEngine = 'edge-tts',
+    defaultCharacter?: string
+  ): Promise<string> {
     const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/generate-chunk-audio`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chunk_index: chunkIndex, force })
+      body: JSON.stringify({
+        chunk_index: chunkIndex,
+        force,
+        tts_engine: ttsEngine,
+        default_character: defaultCharacter
+      })
     })
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
@@ -102,7 +113,9 @@ export const api = {
     chunkIndex: number,
     entryId: number,
     text: string,
-    voiceProfile: string
+    voiceProfile: string,
+    ttsEngine: TtsEngine = 'edge-tts',
+    defaultCharacter?: string
   ): Promise<string> {
     const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/regenerate-entry-audio`, {
       method: 'POST',
@@ -111,7 +124,9 @@ export const api = {
         chunk_index: chunkIndex,
         entry_id: entryId,
         text,
-        voice_profile: voiceProfile
+        voice_profile: voiceProfile,
+        tts_engine: ttsEngine,
+        default_character: defaultCharacter
       })
     })
     if (!res.ok) {
@@ -120,6 +135,26 @@ export const api = {
     }
     const data = await res.json()
     return data.audio_path
+  },
+
+  async getVoxCpmCharacters(): Promise<string[]> {
+    const res = await fetch(`${BASE_URL}/api/voxcpm/characters`)
+    if (!res.ok) throw new Error('Failed to load VoxCPM2 character voices')
+    const data = await res.json()
+    return data.characters || []
+  },
+
+  async clearChunkCache(projectId: string, chunkIndex: number): Promise<{ success: boolean; chunk_index: number; deleted_files: number; freed_bytes: number }> {
+    const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/clear-chunk-cache`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chunk_index: chunkIndex })
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      throw new Error(err.detail || 'Failed to clear SRT group cache')
+    }
+    return res.json()
   },
 
   async getBackgroundStatus(projectId: string): Promise<BackgroundStatusResponse> {

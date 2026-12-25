@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from backend.config import get_settings, save_settings, AppSettings
 from backend.pipeline.project_manager import ProjectManager
 from backend.pipeline.video_exporter import export_final_video
+from backend.pipeline.voxcpm_engine import list_character_voices
 
 pm = ProjectManager()
 
@@ -46,12 +47,19 @@ class RegenerateSubtitleRequest(BaseModel):
 class GenerateChunkAudioRequest(BaseModel):
     chunk_index: int
     force: bool = False
+    tts_engine: str = "edge-tts"
+    default_character: Optional[str] = None
 
 class RegenerateEntryAudioRequest(BaseModel):
     chunk_index: int
     entry_id: int
     text: str
     voice_profile: str = "Male"
+    tts_engine: str = "edge-tts"
+    default_character: Optional[str] = None
+
+class ClearChunkCacheRequest(BaseModel):
+    chunk_index: int
 
 class ExportRequest(BaseModel):
     output_dir: str
@@ -137,7 +145,13 @@ def regenerate_subtitle(project_id: str, data: RegenerateSubtitleRequest) -> Dic
 @post("/api/projects/{project_id:str}/generate-chunk-audio", status_code=200, sync_to_thread=True)
 def generate_chunk_audio(project_id: str, data: GenerateChunkAudioRequest) -> Dict[str, Any]:
     try:
-        path = pm.generate_chunk_audio(project_id, data.chunk_index, force=data.force)
+        path = pm.generate_chunk_audio(
+            project_id,
+            data.chunk_index,
+            force=data.force,
+            tts_engine=data.tts_engine,
+            default_character=data.default_character,
+        )
         return {"success": True, "dubbed_audio_path": path}
     except Exception as e:
         print(f"Error generating chunk audio: {e}")
@@ -151,11 +165,38 @@ def regenerate_entry_audio(project_id: str, data: RegenerateEntryAudioRequest) -
             chunk_index=data.chunk_index,
             entry_id=data.entry_id,
             text=data.text,
-            voice_profile=data.voice_profile
+            voice_profile=data.voice_profile,
+            tts_engine=data.tts_engine,
+            default_character=data.default_character,
         )
         return {"success": True, "audio_path": path}
     except Exception as e:
         print(f"Error regenerating entry audio: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@get("/api/voxcpm/characters", sync_to_thread=True)
+def get_voxcpm_characters() -> Dict[str, Any]:
+    try:
+        characters = list_character_voices()
+        return {"characters": characters}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@post("/api/projects/{project_id:str}/clear-chunk-cache", status_code=200, sync_to_thread=True)
+def clear_chunk_cache(project_id: str, data: ClearChunkCacheRequest) -> Dict[str, Any]:
+    try:
+        if pm.is_audio_processing(project_id):
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot clear cache while audio processing is in progress"
+            )
+        return pm.clear_chunk_cache(project_id, data.chunk_index)
+    except HTTPException:
+        raise
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Project not found")
+    except Exception as e:
+        print(f"Error clearing chunk cache: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @get("/api/projects/{project_id:str}/background-status", status_code=200, sync_to_thread=True)
@@ -344,6 +385,8 @@ app = Litestar(
         regenerate_subtitle,
         generate_chunk_audio,
         regenerate_entry_audio,
+        get_voxcpm_characters,
+        clear_chunk_cache,
         get_project_background_status,
         extract_project_background,
         export_project,

@@ -1,9 +1,10 @@
 import { ref, computed } from 'vue'
 import { api } from '../api/client'
-import type { Project, ProjectSummary, SrtEntry } from '../types'
+import type { Project, ProjectSummary, SrtEntry, TtsEngine } from '../types'
 
 const currentProject = ref<Project | null>(null)
 const projectList = ref<ProjectSummary[]>([])
+const voxcpmCharacters = ref<string[]>([])
 const isLoading = ref<boolean>(false)
 const isClearingCache = ref<boolean>(false)
 const statusMessage = ref<string>('')
@@ -166,13 +167,38 @@ export function useProject() {
     }
   }
 
-  async function generateChunkAudio(chunkIndex: number, force: boolean = false) {
+  async function loadVoxCpmCharacters(force: boolean = false): Promise<string[]> {
+    if (voxcpmCharacters.value.length > 0 && !force) {
+      return voxcpmCharacters.value
+    }
+    try {
+      const chars = await api.getVoxCpmCharacters()
+      voxcpmCharacters.value = chars
+      return chars
+    } catch (err) {
+      console.error('Failed to load VoxCPM2 characters:', err)
+      return voxcpmCharacters.value
+    }
+  }
+
+  async function generateChunkAudio(
+    chunkIndex: number,
+    force: boolean = false,
+    ttsEngine: TtsEngine = 'edge-tts',
+    defaultCharacter?: string
+  ) {
     if (!currentProject.value) return
     const chunk = currentProject.value.chunks.find(c => c.chunk_index === chunkIndex)
     if (chunk) chunk.isGeneratingAudio = true
     errorMessage.value = null
     try {
-      const dubbedPath = await api.generateChunkAudio(currentProject.value.id, chunkIndex, force)
+      const dubbedPath = await api.generateChunkAudio(
+        currentProject.value.id,
+        chunkIndex,
+        force,
+        ttsEngine,
+        defaultCharacter
+      )
       if (chunk) {
         chunk.has_dubbed_audio = true
         chunk.dubbed_audio_path = dubbedPath
@@ -186,7 +212,12 @@ export function useProject() {
     }
   }
 
-  async function regenerateEntryAudio(chunkIndex: number, entry: SrtEntry) {
+  async function regenerateEntryAudio(
+    chunkIndex: number,
+    entry: SrtEntry,
+    ttsEngine: TtsEngine = 'edge-tts',
+    defaultCharacter?: string
+  ) {
     if (!currentProject.value) return
     entry.loading = true
     try {
@@ -195,7 +226,9 @@ export function useProject() {
         chunkIndex,
         entry.id,
         entry.text,
-        entry.voice_profile
+        entry.voice_profile,
+        ttsEngine,
+        defaultCharacter
       )
       return audioPath
     } catch (err: any) {
@@ -203,6 +236,22 @@ export function useProject() {
       throw err
     } finally {
       entry.loading = false
+    }
+  }
+
+  async function clearChunkCache(chunkIndex: number) {
+    if (!currentProject.value) return
+    const chunk = currentProject.value.chunks.find(c => c.chunk_index === chunkIndex)
+    errorMessage.value = null
+    try {
+      const res = await api.clearChunkCache(currentProject.value.id, chunkIndex)
+      if (chunk) {
+        chunk.has_dubbed_audio = false
+      }
+      return res
+    } catch (err: any) {
+      errorMessage.value = err.message || 'Failed to clear SRT group cache'
+      throw err
     }
   }
 
@@ -279,6 +328,7 @@ export function useProject() {
   return {
     currentProject,
     projectList,
+    voxcpmCharacters,
     isLoading,
     isClearingCache,
     isAudioProcessing,
@@ -291,8 +341,10 @@ export function useProject() {
     deleteProject,
     saveChunkEntries,
     regenerateSubtitle,
+    loadVoxCpmCharacters,
     generateChunkAudio,
     regenerateEntryAudio,
+    clearChunkCache,
     clearCache,
     exportVideo,
     retryBackgroundExtraction
