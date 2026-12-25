@@ -190,6 +190,29 @@ def regenerate_entry_audio(project_id: str, data: RegenerateEntryAudioRequest) -
         print(f"Error regenerating entry audio: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+@get("/api/projects/{project_id:str}/preview-entry-audio")
+async def preview_entry_audio(
+    request: Request,
+    project_id: str,
+    chunk_index: int,
+    entry_id: int,
+    voice_effect: Optional[str] = None,
+) -> Stream:
+    try:
+        preview_path = await anyio.to_thread.run_sync(
+            pm.get_entry_preview_audio_path,
+            project_id,
+            chunk_index,
+            entry_id,
+            voice_effect,
+        )
+        return await _stream_media_file(request, preview_path)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        print(f"Error previewing entry audio: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @get("/api/voxcpm/characters", sync_to_thread=True)
 def get_voxcpm_characters() -> Dict[str, Any]:
     try:
@@ -309,10 +332,9 @@ def clear_cache(project_id: str) -> Dict[str, Any]:
         print(f"Error clearing project cache: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@get("/api/media/stream")
-async def stream_media(request: Request, path: str) -> Stream:
+async def _stream_media_file(request: Request, path: str) -> Stream:
     """
-    HTTP Range streaming endpoint for video and audio playback.
+    HTTP Range streaming helper for video and audio playback.
     Enables seeking in HTML5 video and audio players with non-blocking async chunk streaming.
     """
     if not os.path.exists(path):
@@ -383,6 +405,11 @@ async def stream_media(request: Request, path: str) -> Stream:
         }
         return Stream(iterfile(), status_code=200, headers=headers, media_type=content_type)
 
+
+@get("/api/media/stream")
+async def stream_media(request: Request, path: str) -> Stream:
+    return await _stream_media_file(request, path)
+
 cors_config = CORSConfig(
     allow_origins=["*"],
     allow_credentials=True,
@@ -404,6 +431,7 @@ app = Litestar(
         regenerate_subtitle,
         generate_chunk_audio,
         regenerate_entry_audio,
+        preview_entry_audio,
         get_voxcpm_characters,
         clear_chunk_cache,
         get_project_background_status,

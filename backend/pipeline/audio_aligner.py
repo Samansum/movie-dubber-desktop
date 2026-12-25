@@ -23,7 +23,12 @@ from backend.pipeline.gemini_transcriber import (
     ms_to_srt_time,
     srt_time_to_ms,
 )
-from backend.pipeline.voice_effects import extract_effect_tag, normalize_voice_effect
+from backend.pipeline.voice_effects import (
+    apply_voice_effect,
+    extract_effect_tag,
+    get_effect_channels,
+    normalize_voice_effect,
+)
 
 MAX_SPEEDUP = 1.75
 
@@ -330,9 +335,10 @@ def build_chunk_dubbed_audio(
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
             list(executor.map(_do_decode, decode_tasks))
 
-    # Phase 4: Instant PCM duration check & parallel tempo adjustment for overflowing entries
-    tempo_tasks = []
-    final_pcm_map: Dict[int, str] = {}
+    # Phase 4: Instant PCM duration check & parallel tempo + voice effect processing
+    fx_tasks = []
+    # idx -> (pcm_path, channels)
+    final_pcm_map: Dict[int, tuple[str, int]] = {}
 
     for idx, entry in enumerate(sorted_entries):
         if idx not in entry_paths:
@@ -346,43 +352,60 @@ def build_chunk_dubbed_audio(
         slot_sec = max(0.1, (end_ms - start_ms) / 1000.0)
         duration_sec = (os.path.getsize(entry_pcm_path) // 2) / float(SAMPLE_RATE)
 
-        if duration_sec > slot_sec:
-            speed_ratio = min(MAX_SPEEDUP, duration_sec / slot_sec)
-            entry_id = _entry_id_for(entry, idx)
-            fast_pcm_path = os.path.join(temp_dir, f"adj_chunk_{chunk_index}_entry_{entry_id}.pcm")
-            tempo_tasks.append((entry_tts_path, fast_pcm_path, speed_ratio, idx, entry_pcm_path))
-            final_pcm_map[idx] = fast_pcm_path
-        else:
-            final_pcm_map[idx] = entry_pcm_path
+        speed_ratio = min(MAX_SPEEDUP, duration_sec / slot_sec) if duration_sec > slot_sec else 1.0
+        text = (entry.get("text") or "").strip()
+        voice_effect = normalize_voice_effect(entry.get("voice_effect") or extract_effect_tag(text))
 
-    if tempo_tasks:
+        if speed_ratio > 1.01 or voice_effect != "none":
+            entry_id = _entry_id_for(entry, idx)
+            adj_pcm_path = os.path.join(temp_dir, f"adj_chunk_{chunk_index}_entry_{entry_id}.pcm")
+            out_channels = get_effect_channels(voice_effect)
+            fx_tasks.append((entry_tts_path, adj_pcm_path, speed_ratio, voice_effect, idx, entry_pcm_path))
+            final_pcm_map[idx] = (adj_pcm_path, out_channels)
+        else:
+            final_pcm_map[idx] = (entry_pcm_path, 1)
+
+    if fx_tasks:
         workers = min(16, max(4, (os.cpu_count() or 4) * 2))
 
-        def _do_tempo_adjust(task_info):
-            src, dst, ratio, idx_key, fallback_pcm = task_info
+        def _do_speed_and_effect(task_info):
+            src, dst, ratio, effect, idx_key, fallback_pcm = task_info
             try:
-                decode_to_pcm(ffmpeg, src, dst, speed=ratio)
+                if effect != "none":
+                    apply_voice_effect(ffmpeg, src, dst, effect, SAMPLE_RATE, speed=ratio)
+                else:
+                    decode_to_pcm(ffmpeg, src, dst, speed=ratio)
             except Exception as e:
-                print(f"[Tempo Error] {src} -> {e}")
-                final_pcm_map[idx_key] = fallback_pcm
+                print(f"[Tempo/Effect Error] {src} ({effect}, {ratio:.2f}x) -> {e}")
+                final_pcm_map[idx_key] = (fallback_pcm, 1)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-            list(executor.map(_do_tempo_adjust, tempo_tasks))
+            list(executor.map(_do_speed_and_effect, fx_tasks))
 
-    # Phase 5: High-speed numpy timeline assembly at native 24kHz mono
+    # Phase 5: High-speed numpy timeline assembly at native 24kHz stereo (supports stereo effects like crowd)
     total_samples = max(SAMPLE_RATE, int(round(chunk_duration_sec * SAMPLE_RATE)))
-    canvas = np.zeros(total_samples, dtype=np.float32)
+    canvas = np.zeros((total_samples, 2), dtype=np.float32)
     embedded_count = 0
 
     for idx, entry in enumerate(sorted_entries):
-        pcm_path = final_pcm_map.get(idx)
+        pcm_info = final_pcm_map.get(idx)
+        if not pcm_info:
+            continue
+        pcm_path, channels = pcm_info
         if not pcm_path or not os.path.exists(pcm_path):
             continue
 
         raw_samples = np.fromfile(pcm_path, dtype=np.int16)
         if raw_samples.size == 0:
             continue
-        samples = raw_samples.astype(np.float32) / 32768.0
+
+        if channels == 2:
+            frame_count = raw_samples.size // 2
+            if frame_count == 0:
+                continue
+            samples = raw_samples[: frame_count * 2].reshape(frame_count, 2).astype(np.float32) / 32768.0
+        else:
+            samples = raw_samples.astype(np.float32) / 32768.0
 
         start_ms = _get_entry_start_ms(entry)
         start_sample = max(0, int(round(start_ms * SAMPLE_RATE / 1000.0)))
@@ -392,7 +415,10 @@ def build_chunk_dubbed_audio(
         end_sample = min(total_samples, start_sample + len(samples))
         chunk_len = end_sample - start_sample
         if chunk_len > 0:
-            canvas[start_sample:end_sample] += samples[:chunk_len]
+            if channels == 2:
+                canvas[start_sample:end_sample] += samples[:chunk_len]
+            else:
+                canvas[start_sample:end_sample] += samples[:chunk_len, None]
             embedded_count += 1
 
     # Phase 6: Apply gain (+10 dB) so chunk audio is louder, with soft limiting to prevent harsh digital clipping
@@ -409,10 +435,10 @@ def build_chunk_dubbed_audio(
 
     np.clip(canvas, -1.0, 1.0, out=canvas)
 
-    # Phase 7: Write 24kHz mono 16-bit PCM WAV directly with stdlib wave
+    # Phase 7: Write 24kHz stereo 16-bit PCM WAV directly with stdlib wave
     pcm16 = (canvas * 32767.0).astype(np.int16)
     with wave.open(output_dubbed_path, "wb") as wav_out:
-        wav_out.setnchannels(1)
+        wav_out.setnchannels(2)
         wav_out.setsampwidth(2)
         wav_out.setframerate(SAMPLE_RATE)
         wav_out.writeframes(pcm16.tobytes())

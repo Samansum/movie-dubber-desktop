@@ -130,12 +130,9 @@ def get_voice_for_profile(voice_profile: str, custom_male: str = None, custom_fe
 
 
 def get_entry_content_key(voice_profile: str, text: str, voice_effect: Optional[str] = None) -> str:
-    """Creates a unique deterministic key for checking whether cached audio matches current text, voice, and effect."""
+    """Creates a unique deterministic key for checking whether cached dry TTS audio matches current text and voice."""
     cleaned = clean_text_for_tts(text)
     profile = (voice_profile or "").strip().lower()
-    effect = normalize_voice_effect(voice_effect if voice_effect is not None else extract_effect_tag(text))
-    if effect != "none":
-        return f"{profile}::{effect}::{cleaned}"
     return f"{profile}::{cleaned}"
 
 
@@ -279,14 +276,6 @@ async def generate_tts_audio_async(
 
             if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) <= 100:
                 raise RuntimeError("Edge-TTS produced invalid or empty audio (<100 bytes).")
-
-            if resolved_effect != "none":
-                fx_ffmpeg = ffmpeg or find_ffmpeg()
-                applied = await asyncio.to_thread(
-                    apply_voice_effect, fx_ffmpeg, tmp_path, tmp_fx_path, resolved_effect, SAMPLE_RATE
-                )
-                if applied:
-                    _move_into_place(tmp_fx_path, tmp_path)
 
             if tmp_pcm and ffmpeg:
                 await asyncio.to_thread(decode_to_pcm, ffmpeg, tmp_path, tmp_pcm)

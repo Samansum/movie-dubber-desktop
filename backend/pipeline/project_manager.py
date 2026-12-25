@@ -767,6 +767,49 @@ class ProjectManager:
             with self._jobs_lock:
                 self._active_audio_jobs.discard(job_key)
 
+    def get_entry_preview_audio_path(
+        self,
+        project_id: str,
+        chunk_index: int,
+        entry_id: int,
+        voice_effect: Optional[str] = None,
+    ) -> str:
+        """
+        Returns the path to an entry's preview audio, applying the requested voice_effect
+        on-demand to the cached dry TTS .mp3 without regenerating TTS.
+        """
+        from backend.pipeline.tts_engine import SAMPLE_RATE, find_ffmpeg
+        from backend.pipeline.voice_effects import apply_voice_effect, normalize_voice_effect
+
+        project_dir = self.base_dir / project_id
+        entry_tts_path = project_dir / "tts" / f"chunk_{chunk_index}_entry_{entry_id}.mp3"
+        if not entry_tts_path.exists() or entry_tts_path.stat().st_size <= 100:
+            raise FileNotFoundError(f"Dry TTS audio not found for chunk {chunk_index} entry {entry_id}")
+
+        effect = normalize_voice_effect(voice_effect)
+        if effect == "none":
+            return str(entry_tts_path)
+
+        preview_dir = project_dir / "temp"
+        preview_dir.mkdir(exist_ok=True)
+        preview_path = preview_dir / f"preview_chunk_{chunk_index}_entry_{entry_id}_{effect}.mp3"
+
+        needs_render = (
+            not preview_path.exists()
+            or preview_path.stat().st_size <= 100
+            or preview_path.stat().st_mtime < entry_tts_path.stat().st_mtime
+        )
+        if needs_render:
+            apply_voice_effect(
+                find_ffmpeg(),
+                str(entry_tts_path),
+                str(preview_path),
+                effect,
+                SAMPLE_RATE,
+            )
+
+        return str(preview_path)
+
     def clear_chunk_cache(self, project_id: str, chunk_index: int) -> Dict[str, Any]:
         """
         Deletes cached TTS and temp PCM files for a single SRT chunk so all entries

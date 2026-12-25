@@ -222,6 +222,24 @@ export const api = {
     return res.json()
   },
 
+  getEntryPreviewAudioUrl(
+    projectId: string,
+    chunkIndex: number,
+    entryId: number,
+    voiceEffect?: string,
+    cacheBust?: string | number
+  ): string {
+    const params = new URLSearchParams({
+      chunk_index: String(chunkIndex),
+      entry_id: String(entryId),
+      voice_effect: voiceEffect || 'none'
+    })
+    if (cacheBust !== undefined) {
+      params.set('t', String(cacheBust))
+    }
+    return `${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/preview-entry-audio?${params.toString()}`
+  },
+
   getMediaStreamUrl(filePath: string, cacheBust?: string | number): string {
     if (!filePath) return ''
     const bustSuffix = cacheBust !== undefined ? `${cacheBust}` : ''

@@ -245,10 +245,6 @@ def generate_voxcpm_audio(
 
         _write_wav_pcm16(tmp_wav, wav, sample_rate)
 
-        if resolved_effect != "none":
-            if apply_voice_effect(ffmpeg, tmp_wav, tmp_fx_wav, resolved_effect, SAMPLE_RATE):
-                _move_into_place(tmp_fx_wav, tmp_wav)
-
         _encode_wav_to_mp3(ffmpeg, tmp_wav, tmp_mp3)
 
         if not os.path.exists(tmp_mp3) or os.path.getsize(tmp_mp3) <= 100:

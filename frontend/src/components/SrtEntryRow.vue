@@ -141,7 +141,6 @@ import { ref, watch } from 'vue'
 import { RefreshCw, Volume2, Trash2 } from 'lucide-vue-next'
 import type { SrtEntry } from '../types'
 import { api } from '../api/client'
-import { useProject } from '../composables/useProject'
 import {
   VOICE_EFFECTS,
   VALID_VOICE_EFFECT_IDS,
@@ -418,13 +417,13 @@ function previewAudio() {
     activePreviewAudio.pause()
     activePreviewAudio = null
   }
-  const projPath = useProject().currentProject.value?.chunks?.[0]?.filepath
-  let baseFolder = `D:/movies-dubber/${props.projectId}`
-  if (projPath) {
-    baseFolder = projPath.replace(/[\\/]chunks[\\/].*$/, '')
-  }
-  const ttsPath = `${baseFolder}/tts/chunk_${props.chunkIndex}_entry_${props.entry.id}.mp3`
-  const audioUrl = api.getMediaStreamUrl(ttsPath, Date.now())
+  const audioUrl = api.getEntryPreviewAudioUrl(
+    props.projectId,
+    props.chunkIndex,
+    props.entry.id,
+    localEffect.value || 'none',
+    Date.now()
+  )
   const audio = new Audio(audioUrl)
   activePreviewAudio = audio
   audio.play().catch((err) => {

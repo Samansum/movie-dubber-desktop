@@ -215,15 +215,38 @@ def strip_effect_tags(text: str) -> str:
     return re.sub(pattern, "", text, flags=re.IGNORECASE).strip()
 
 
+def get_effect_channels(effect_id: Optional[str]) -> int:
+    """Return output channel count (1 for mono, 2 for stereo) for a voice effect."""
+    effect = normalize_voice_effect(effect_id)
+    if effect in _EFFECT_FILTERS:
+        return _EFFECT_FILTERS[effect][2]
+    return 1
+
+
+def _build_atempo_chain(speed: float) -> str:
+    """Build an FFmpeg atempo filter chain for speeds > 1.0."""
+    parts = []
+    remaining = speed
+    while remaining > 2.0:
+        parts.append("atempo=2.0")
+        remaining /= 2.0
+    parts.append(f"atempo={remaining:.6f}")
+    return ",".join(parts)
+
+
 def apply_voice_effect(
     ffmpeg: str,
     source_path: str,
     target_path: str,
     effect_id: Optional[str],
     sample_rate: int = 24000,
+    speed: float = 1.0,
 ) -> bool:
     """
     Apply an FFmpeg voice effect filter to source_path and write to target_path.
+    When speed > 1.01, tempo adjustment (atempo) is applied BEFORE the effect filter
+    in the same FFmpeg pass so reverb/delay/pitch effects are not distorted by time-stretching.
+    Supports .mp3 and raw .pcm (s16le) targets.
     Returns True if an effect was applied, False if effect is 'none' or unknown.
     """
     effect = normalize_voice_effect(effect_id)
@@ -232,6 +255,13 @@ def apply_voice_effect(
 
     flag, filter_graph, channels = _EFFECT_FILTERS[effect]
     os.makedirs(os.path.dirname(target_path) or ".", exist_ok=True)
+
+    if speed > 1.01:
+        atempo_chain = _build_atempo_chain(speed)
+        if flag == "-af":
+            filter_graph = f"{atempo_chain},{filter_graph}"
+        else:
+            filter_graph = f"[0:a]{atempo_chain}[spd];" + filter_graph.replace("[0:a]", "[spd]", 1)
 
     cmd = [
         ffmpeg,
@@ -242,8 +272,11 @@ def apply_voice_effect(
         "-ac", str(channels),
         "-ar", str(sample_rate),
     ]
-    if str(target_path).lower().endswith(".mp3"):
+    target_lower = str(target_path).lower()
+    if target_lower.endswith(".mp3"):
         cmd += ["-codec:a", "libmp3lame", "-b:a", "192k"]
+    elif target_lower.endswith(".pcm"):
+        cmd += ["-f", "s16le"]
     cmd.append(str(target_path))
 
     kwargs: Dict[str, Any] = {"capture_output": True}
