@@ -252,8 +252,11 @@ const hasCurrentChunkDubbed = computed(() => {
 })
 
 const dubbedAudioUrl = computed(() => {
-  if (!currentChunk.value?.dubbed_audio_path) return ''
-  return api.getMediaStreamUrl(currentChunk.value.dubbed_audio_path)
+  if (!currentChunk.value?.dubbed_audio_path || !currentChunk.value?.has_dubbed_audio) return ''
+  return api.getMediaStreamUrl(
+    currentChunk.value.dubbed_audio_path,
+    currentChunk.value.dubbed_audio_version
+  )
 })
 
 const backgroundAudioUrl = computed(() => {

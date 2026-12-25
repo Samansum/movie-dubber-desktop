@@ -224,6 +224,7 @@ export function useProject() {
       if (chunk) {
         chunk.has_dubbed_audio = true
         chunk.dubbed_audio_path = dubbedPath
+        chunk.dubbed_audio_version = Date.now()
       }
       return dubbedPath
     } catch (err: any) {
@@ -270,6 +271,8 @@ export function useProject() {
       const res = await api.clearChunkCache(currentProject.value.id, chunkIndex)
       if (chunk) {
         chunk.has_dubbed_audio = false
+        chunk.dubbed_audio_path = ''
+        chunk.dubbed_audio_version = Date.now()
       }
       return res
     } catch (err: any) {

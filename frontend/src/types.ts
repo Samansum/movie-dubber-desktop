@@ -29,6 +29,7 @@ export interface ChunkMeta {
   entries_count: number
   entries?: SrtEntry[]
   dubbed_audio_path?: string
+  dubbed_audio_version?: number
   isRegeneratingSub?: boolean
   isGeneratingAudio?: boolean
   tts_engine?: TtsEngine

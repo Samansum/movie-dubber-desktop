@@ -39,6 +39,7 @@ HARD_GAP = 2.0        # a silence this long always ends a sentence
 HANGING_CHARS = 2     # this few words after a comma, then silence, open the next line
 HANGING_GAP = 20.0    # only if the silence is at most this long
 STRAY_CHARS = 5       # this few words by "another speaker" mid-sentence are relabelled
+STRAY_TIME = 0.4      # ...only if also this brief (seconds); longer is a real reply
 SENTENCE_ENDS = ("。", "！", "？", "!", "?", ".", "…")
 COMMAS = ("，", "、", "；", ",", ";")
 # makes Whisper write punctuation for Chinese
@@ -46,18 +47,6 @@ ZH_PROMPT = "大家好，这是一段对话。你听到了吗？好的！"
 SHORT_CHARS = 8       # a subtitle this short is joined to the one before
 MERGE_GAP = 1.5       # only if the pause between them is at most this long
 MERGE_DURATION = 8.0  # and the joined subtitle is at most this long
-
-
-RUN_GAP = 1.7   # entries closer than this (same speaker) can be re-broken
-MAX_RUN = 12    # entries sent to the AI at once
-
-PROMPT = """These subtitle lines are one speaker's continuous speech, broken in bad places.
-Break them again so each line is a complete sentence or clause.
-Never split a word or a name. Keep lines under 40 characters where possible.
-Do not add, remove, change, translate or reorder any character.
-Reply only with a JSON array of strings.
-
-"""
 
 
 RATE = SAMPLE_RATE
@@ -198,7 +187,8 @@ def build_cues(segments, to_original, turns, names=()):
         pause = words[i][0] - words[i - 1][1]
         tail = "".join(w[2] for w in words[last_end:i]).strip()
         if (last_end and HARD_GAP < pause <= DANGLING_GAP
-                and 0 < len(tail) <= STRAY_CHARS):
+                and 0 < len(tail) <= STRAY_CHARS
+                and all(w[3] == words[i][3] for w in words[last_end:i])):
             for w in words[last_end:i]:
                 w[0] += pause
                 w[1] += pause
@@ -254,7 +244,8 @@ def build_cues(segments, to_original, turns, names=()):
         main_run = max(runs, key=lambda r: len("".join(w[2] for w in r).strip()))
         parts = []
         for run in runs:
-            short = len("".join(w[2] for w in run).strip()) <= STRAY_CHARS
+            short = (len("".join(w[2] for w in run).strip()) <= STRAY_CHARS
+                     and run[-1][1] - run[0][0] < STRAY_TIME)
             speaker = main_run[0][3] if short else run[0][3]
             if parts and parts[-1][0] == speaker:
                 parts[-1][1].extend(run)
@@ -281,52 +272,6 @@ def merge_short(cues):
         else:
             merged.append((start, end, text, speaker, words))
     return merged
-
-
-def compact(text):
-    return "".join(text.split())
-
-
-def rebreak(words, lines):
-    """Cut the timed words where the AI's lines end. None if the text changed."""
-    if compact("".join(lines)) != compact("".join(w[2] for w in words)):
-        return None
-    cuts, total = set(), 0
-    for line in lines:
-        total += len(compact(line))
-        cuts.add(total)
-    groups, group, total = [], [], 0
-    for word in words:
-        group.append(word)
-        total += len(compact(word[2]))
-        if total in cuts:  # a cut inside a word is ignored
-            groups.append(group)
-            group = []
-    if group:
-        groups.append(group)
-    return groups
-
-
-def make_runs(cues):
-    runs = []
-    for cue in cues:
-        last = runs[-1] if runs else None
-        if (last and len(last) < MAX_RUN
-                and cue["speaker"] == last[-1]["speaker"]
-                and cue["words"][0][0] - last[-1]["words"][-1][1] <= RUN_GAP):
-            last.append(cue)
-        else:
-            runs.append([cue])
-    return runs
-
-
-EDGE_PROMPT = """Each item is [line by speaker A, next line by speaker B] from a drama.
-Sometimes a few words are on the wrong side of the speaker change.
-If so, move them so both lines make sense. Otherwise return the pair unchanged.
-Do not add, remove, change, translate or reorder any character.
-Reply only with a JSON array of pairs, in the same order and of the same length.
-
-"""
 
 
 def pitches(audio):
