@@ -6,6 +6,7 @@ const isPlaying = ref<boolean>(false)
 const isMuteOriginal = ref<boolean>(true)
 const isMuteDubbed = ref<boolean>(false)
 const isMuteBackground = ref<boolean>(false)
+const playbackRate = ref<number>(1)
 const videoRef = ref<HTMLVideoElement | null>(null)
 const dubbedAudioRef = ref<HTMLAudioElement | null>(null)
 const backgroundAudioRef = ref<HTMLAudioElement | null>(null)
@@ -25,11 +26,14 @@ export function useVideoPlayer() {
   function play() {
     if (!videoRef.value) return
     videoRef.value.muted = isMuteOriginal.value
+    videoRef.value.playbackRate = playbackRate.value
     videoRef.value.play().catch(() => {})
     if (dubbedAudioRef.value && !isMuteDubbed.value) {
+      dubbedAudioRef.value.playbackRate = playbackRate.value
       dubbedAudioRef.value.play().catch(() => {})
     }
     if (backgroundAudioRef.value && !isMuteBackground.value) {
+      backgroundAudioRef.value.playbackRate = playbackRate.value
       backgroundAudioRef.value.play().catch(() => {})
     }
   }
@@ -84,6 +88,19 @@ export function useVideoPlayer() {
     }
   }
 
+  function setPlaybackRate(rate: number) {
+    playbackRate.value = rate
+    if (videoRef.value) {
+      videoRef.value.playbackRate = rate
+    }
+    if (dubbedAudioRef.value) {
+      dubbedAudioRef.value.playbackRate = rate
+    }
+    if (backgroundAudioRef.value) {
+      backgroundAudioRef.value.playbackRate = rate
+    }
+  }
+
   return {
     currentTime,
     duration,
@@ -91,6 +108,7 @@ export function useVideoPlayer() {
     isMuteOriginal,
     isMuteDubbed,
     isMuteBackground,
+    playbackRate,
     videoRef,
     dubbedAudioRef,
     backgroundAudioRef,
@@ -101,6 +119,7 @@ export function useVideoPlayer() {
     seekTo,
     toggleMuteOriginal,
     toggleMuteDubbed,
-    toggleMuteBackground
+    toggleMuteBackground,
+    setPlaybackRate
   }
 }

@@ -147,6 +147,29 @@
             </span>
           </div>
 
+          <!-- Speed Control -->
+          <div class="speed-control" @click.stop>
+            <button
+              class="speed-btn"
+              :class="{ active: playbackRate !== 1 }"
+              @click="showSpeedMenu = !showSpeedMenu"
+              title="Playback Speed"
+            >
+              {{ playbackRate }}x
+            </button>
+            <div v-if="showSpeedMenu" class="speed-menu">
+              <button
+                v-for="rate in speedOptions"
+                :key="rate"
+                class="speed-option"
+                :class="{ selected: playbackRate === rate }"
+                @click="selectSpeed(rate)"
+              >
+                {{ rate }}x
+              </button>
+            </div>
+          </div>
+
           <!-- Fullscreen -->
           <button class="btn btn-icon" @click="toggleFullscreen" title="Fullscreen">
             <Maximize :size="16" />
@@ -158,7 +181,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import {
   Play,
   Pause,
@@ -186,6 +209,7 @@ const {
   isMuteOriginal,
   isMuteDubbed,
   isMuteBackground,
+  playbackRate,
   videoRef,
   dubbedAudioRef,
   backgroundAudioRef,
@@ -194,8 +218,21 @@ const {
   seekTo,
   toggleMuteOriginal,
   toggleMuteDubbed,
-  toggleMuteBackground
+  toggleMuteBackground,
+  setPlaybackRate
 } = useVideoPlayer()
+
+const speedOptions = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+const showSpeedMenu = ref(false)
+
+function selectSpeed(rate: number) {
+  setPlaybackRate(rate)
+  showSpeedMenu.value = false
+}
+
+function closeSpeedMenu() {
+  showSpeedMenu.value = false
+}
 
 const videoStreamUrl = computed(() => {
   if (!currentProject.value?.original_video_path) return ''
@@ -289,6 +326,10 @@ function syncAndPlayDubbedAudio() {
 
   const chunkOffset = Math.max(0, (videoRef.value?.currentTime ?? currentTime.value) - currentChunk.value.start_time)
 
+  if (dubbedAudioRef.value.playbackRate !== playbackRate.value) {
+    dubbedAudioRef.value.playbackRate = playbackRate.value
+  }
+
   if (dubbedAudioRef.value.readyState >= 1) {
     if (Math.abs(dubbedAudioRef.value.currentTime - chunkOffset) > 0.15) {
       dubbedAudioRef.value.currentTime = chunkOffset
@@ -317,6 +358,10 @@ function syncAndPlayBackgroundAudio() {
   }
 
   const currentVidTime = videoRef.value?.currentTime ?? currentTime.value
+
+  if (backgroundAudioRef.value.playbackRate !== playbackRate.value) {
+    backgroundAudioRef.value.playbackRate = playbackRate.value
+  }
 
   if (backgroundAudioRef.value.readyState >= 1) {
     if (Math.abs(backgroundAudioRef.value.currentTime - currentVidTime) > 0.15) {
@@ -408,6 +453,7 @@ function onLoadedMetadata() {
   if (videoRef.value) {
     duration.value = videoRef.value.duration || currentProject.value?.video_duration || 0
     videoRef.value.muted = isMuteOriginal.value
+    videoRef.value.playbackRate = playbackRate.value
   }
 }
 
@@ -506,13 +552,16 @@ function onKeyDown(e: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('click', closeSpeedMenu)
   if (videoRef.value) {
     videoRef.value.muted = isMuteOriginal.value
+    videoRef.value.playbackRate = playbackRate.value
   }
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('click', closeSpeedMenu)
 })
 </script>
 
@@ -755,6 +804,77 @@ onUnmounted(() => {
 
     &:hover:not(.disabled) {
       border-color: var(--accent);
+    }
+  }
+
+  .speed-control {
+    position: relative;
+
+    .speed-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 44px;
+      height: 28px;
+      padding: 0 8px;
+      background: rgba(28, 29, 33, 0.8);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-sm);
+      color: var(--text-main);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+
+      &:hover {
+        border-color: var(--accent);
+      }
+
+      &.active {
+        border-color: var(--primary);
+        color: #93c5fd;
+        background: rgba(59, 130, 246, 0.15);
+      }
+    }
+
+    .speed-menu {
+      position: absolute;
+      bottom: calc(100% + 8px);
+      right: 0;
+      display: flex;
+      flex-direction: column;
+      min-width: 72px;
+      padding: 4px;
+      background: rgba(24, 25, 29, 0.98);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-sm);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+      z-index: 20;
+
+      .speed-option {
+        padding: 5px 10px;
+        background: transparent;
+        border: none;
+        border-radius: 4px;
+        color: var(--text-dim);
+        font-family: var(--font-mono);
+        font-size: 12px;
+        text-align: center;
+        cursor: pointer;
+        transition: all 0.12s;
+
+        &:hover {
+          background: rgba(255, 255, 255, 0.08);
+          color: var(--text-main);
+        }
+
+        &.selected {
+          background: rgba(59, 130, 246, 0.2);
+          color: #93c5fd;
+          font-weight: 600;
+        }
+      }
     }
   }
 }
