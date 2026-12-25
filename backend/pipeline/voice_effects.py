@@ -11,6 +11,11 @@ VOICE_EFFECTS: Dict[str, list[Dict[str, str]]] = {
             "description": "No character alteration; baseline dubbed voice.",
         },
         {
+            "id": "toddler",
+            "label": "Toddler / Small Child (3-5 yrs)",
+            "description": "Higher pitch (~1.45x) with lighter low-end and brighter formants for very young children.",
+        },
+        {
             "id": "child",
             "label": "Child / Young",
             "description": "Higher pitch with brighter formant shift.",
@@ -89,19 +94,28 @@ NON_NONE_EFFECT_IDS: Set[str] = VALID_EFFECT_IDS - {"none"}
 
 # Map of effect_id -> (ffmpeg_filter_flag, filter_graph, output_channels)
 _EFFECT_FILTERS: Dict[str, Tuple[str, str, int]] = {
+    "toddler": (
+        "-af",
+        "asetrate=34800,aresample=24000,atempo=0.689655,"
+        "highpass=f=320,"
+        "equalizer=f=3500:t=q:w=1.4:g=5,"
+        "equalizer=f=1200:t=q:w=1.5:g=-2,"
+        "alimiter=limit=0.95",
+        1,
+    ),
     "child": (
         "-af",
-        "asetrate=30000,aresample=24000,atempo=0.8,equalizer=f=3000:t=q:w=1.5:g=4,highpass=f=180",
+        "asetrate=30000,aresample=24000,atempo=0.8,equalizer=f=3000:t=q:w=1.5:g=4,highpass=f=180,alimiter=limit=0.95",
         1,
     ),
     "elderly": (
         "-af",
-        "asetrate=22080,aresample=24000,atempo=1.086956,lowpass=f=3200,tremolo=f=5.5:d=0.2",
+        "asetrate=22080,aresample=24000,atempo=1.086956,lowpass=f=3200,tremolo=f=5.5:d=0.12,alimiter=limit=0.95",
         1,
     ),
     "deep": (
         "-af",
-        "asetrate=19200,aresample=24000,atempo=1.25,equalizer=f=160:t=q:w=1.2:g=6,equalizer=f=320:t=q:w=1.5:g=3",
+        "asetrate=19200,aresample=24000,atempo=1.25,equalizer=f=160:t=q:w=1.2:g=6,equalizer=f=320:t=q:w=1.5:g=3,alimiter=limit=0.95",
         1,
     ),
     "monster": (
@@ -109,53 +123,66 @@ _EFFECT_FILTERS: Dict[str, Tuple[str, str, int]] = {
         "[0:a]asplit=2[a1][a2];"
         "[a1]asetrate=16320,aresample=24000,atempo=1.470588,equalizer=f=120:t=q:w=1.2:g=6[low];"
         "[a2]asetrate=18000,aresample=24000,atempo=1.333333,adelay=18|18,acrusher=bits=10:mode=log:aa=1:mix=0.35[grit];"
-        "[low][grit]amix=inputs=2:weights=1 0.55:normalize=0,acompressor=threshold=-14dB:ratio=3:attack=5:release=50",
+        "[low][grit]amix=inputs=2:weights=1 0.55:normalize=0,acompressor=threshold=-14dB:ratio=3:attack=5:release=50,alimiter=limit=0.95",
         1,
     ),
     "robot": (
         "-af",
-        "flanger=delay=4:depth=3:regen=45:width=60:speed=0.8,aecho=0.8:0.88:14|28:0.45|0.3,highpass=f=220,lowpass=f=5500",
+        "flanger=delay=4:depth=3:regen=45:width=60:speed=0.8,aecho=0.8:0.72:14|28:0.45|0.3,highpass=f=220,lowpass=f=5500,alimiter=limit=0.95",
         1,
     ),
     "whisper": (
-        "-af",
-        "highpass=f=700,equalizer=f=2800:t=q:w=1.2:g=4,acompressor=threshold=-22dB:ratio=4:attack=5:release=80,volume=1.35",
+        "-filter_complex",
+        "[0:a]highpass=f=1000,highpass=f=1000,lowpass=f=6500,"
+        "equalizer=f=3200:t=q:w=1.2:g=6,"
+        "acompressor=threshold=-28dB:ratio=6:attack=2:release=40:makeup=4,"
+        "volume=0.85[dry];"
+        "anoisesrc=color=pink:amplitude=0.06:sample_rate=24000,"
+        "highpass=f=1200,lowpass=f=6000[noise];"
+        "[dry][noise]amix=inputs=2:duration=first:weights=1 0.35:normalize=0,"
+        "alimiter=limit=0.95",
         1,
     ),
     "phone": (
         "-af",
-        "highpass=f=300,lowpass=f=3000,acrusher=bits=9:mode=log:aa=1:mix=0.25,acompressor=threshold=-18dB:ratio=4:attack=5:release=60",
+        "highpass=f=450,highpass=f=450,lowpass=f=2600,lowpass=f=2600,"
+        "equalizer=f=1300:t=q:w=1.0:g=7,"
+        "acompressor=threshold=-20dB:ratio=6:attack=3:release=50:makeup=2,"
+        "alimiter=limit=0.95",
         1,
     ),
     "pa_system": (
         "-af",
-        "highpass=f=450,lowpass=f=3800,equalizer=f=1800:t=q:w=1.4:g=6,aecho=0.8:0.85:55:0.35,acompressor=threshold=-16dB:ratio=5:attack=5:release=60",
+        "highpass=f=450,lowpass=f=3800,equalizer=f=1800:t=q:w=1.4:g=6,aecho=0.8:0.85:55:0.35,acompressor=threshold=-16dB:ratio=5:attack=5:release=60,alimiter=limit=0.95",
         1,
     ),
     "reverb_large": (
         "-af",
-        "aecho=0.8:0.88:60|120|210|320:0.45|0.35|0.25|0.15",
+        "highpass=f=160,aecho=0.8:0.75:60|120|210|320:0.4|0.3|0.2|0.12,alimiter=limit=0.95",
         1,
     ),
     "muffled": (
         "-af",
-        "lowpass=f=650,lowpass=f=650,equalizer=f=220:t=q:w=1.2:g=3",
+        "lowpass=f=1150,equalizer=f=250:t=q:w=1.2:g=3,equalizer=f=1800:t=q:w=1.0:g=-5,alimiter=limit=0.95",
         1,
     ),
     "dream": (
         "-af",
-        "highpass=f=180,chorus=0.7:0.9:45|60:0.35|0.28:0.25|0.35:2|2.3,aecho=0.8:0.88:80|170:0.4|0.25",
+        "highpass=f=220,chorus=0.8:0.7:35|50:0.18|0.14:0.15|0.2:1.2|1.5,"
+        "aecho=0.85:0.75:75|150:0.22|0.12,alimiter=limit=0.95",
         1,
     ),
     "crowd": (
         "-filter_complex",
         "[0:a]asplit=5[c0][c1][c2][c3][c4];"
-        "[c0]aformat=channel_layouts=stereo,pan=stereo|c0=0.8*c0|c1=0.2*c0[p0];"
-        "[c1]asetrate=24720,aresample=24000,atempo=0.970874,adelay=24|24,aformat=channel_layouts=stereo,pan=stereo|c0=0.25*c0|c1=0.75*c0[p1];"
-        "[c2]asetrate=23280,aresample=24000,atempo=1.030928,adelay=38|38,aformat=channel_layouts=stereo,pan=stereo|c0=0.65*c0|c1=0.35*c0[p2];"
-        "[c3]asetrate=25200,aresample=24000,atempo=0.952381,adelay=49|49,aformat=channel_layouts=stereo,pan=stereo|c0=0.35*c0|c1=0.65*c0[p3];"
-        "[c4]asetrate=22800,aresample=24000,atempo=1.052632,adelay=58|58,aformat=channel_layouts=stereo,pan=stereo|c0=0.5*c0|c1=0.5*c0[p4];"
-        "[p0][p1][p2][p3][p4]amix=inputs=5:duration=longest:normalize=0,volume=0.4,aecho=0.8:0.88:45|95:0.3|0.18,acompressor=threshold=-14dB:ratio=3:attack=5:release=60",
+        "[c0]aformat=channel_layouts=stereo,pan=stereo|c0=0.75*c0|c1=0.75*c0,volume=1.0[p0];"
+        "[c1]asetrate=25800,aresample=24000,atempo=0.930233,adelay=55|55,highpass=f=220,lowpass=f=4600,aformat=channel_layouts=stereo,pan=stereo|c0=0.15*c0|c1=0.85*c0,volume=0.72[p1];"
+        "[c2]asetrate=22080,aresample=24000,atempo=1.086956,adelay=85|85,highpass=f=180,lowpass=f=4200,aformat=channel_layouts=stereo,pan=stereo|c0=0.85*c0|c1=0.15*c0,volume=0.72[p2];"
+        "[c3]asetrate=26880,aresample=24000,atempo=0.892857,adelay=118|118,highpass=f=320,lowpass=f=5200,aformat=channel_layouts=stereo,pan=stereo|c0=0.25*c0|c1=0.75*c0,volume=0.60[p3];"
+        "[c4]asetrate=21360,aresample=24000,atempo=1.123596,adelay=152|152,highpass=f=160,lowpass=f=3800,aformat=channel_layouts=stereo,pan=stereo|c0=0.75*c0|c1=0.25*c0,volume=0.60[p4];"
+        "[p0][p1][p2][p3][p4]amix=inputs=5:duration=longest:normalize=0,"
+        "equalizer=f=2200:t=q:w=1.3:g=3,"
+        "acompressor=threshold=-16dB:ratio=3:attack=5:release=60,alimiter=limit=0.95",
         2,
     ),
 }

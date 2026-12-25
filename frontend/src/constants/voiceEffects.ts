@@ -17,8 +17,13 @@ export const VOICE_EFFECTS: VoiceEffectsConfig = {
       description: 'No character alteration; baseline dubbed voice.'
     },
     {
+      id: "toddler",
+      label: "Toddler / Small Child (3-5 yrs)",
+      description: "Higher pitch (~1.45x) with lighter low-end and brighter formants for very young children."
+    },
+    {
       id: 'child',
-      label: 'Child / Young',
+      label: 'Pre-Teen / Young (10-14 yrs)',
       description: 'Higher pitch with brighter formant shift.'
     },
     {
