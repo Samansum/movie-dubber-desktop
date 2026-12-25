@@ -120,6 +120,7 @@ import ProjectModal from './components/ProjectModal.vue'
 import ExportModal from './components/ExportModal.vue'
 import SettingsModal from './components/SettingsModal.vue'
 import { useProject } from './composables/useProject'
+import { useSettings } from './composables/useSettings'
 
 const {
   currentProject,
@@ -137,7 +138,10 @@ const showExportModal = ref(false)
 const showSettingsModal = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
+const { loadSettings } = useSettings()
+
 onMounted(async () => {
+  await loadSettings()
   await refreshProjectList()
   // If there are existing projects and none open, show project modal
   if (projectList.value.length > 0 && !currentProject.value) {

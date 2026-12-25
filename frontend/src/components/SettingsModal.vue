@@ -188,6 +188,23 @@
           />
           <span class="form-hint">All projects, chunks, SRTs, and audios are organized under this directory.</span>
         </div>
+
+        <!-- SRT Group UI Columns -->
+        <div class="form-group">
+          <label class="form-label">SRT Group UI</label>
+          <label class="toggle-row">
+            <input
+              v-model="settings.show_srt_time_columns"
+              type="checkbox"
+              class="toggle-checkbox"
+            />
+            <span class="toggle-switch">
+              <span class="toggle-thumb"></span>
+            </span>
+            <span class="toggle-label">Show Start / End columns</span>
+          </label>
+          <span class="form-hint">Display the Start and End timestamp columns in each SRT group table (hidden by default).</span>
+        </div>
       </div>
 
       <div class="modal-footer">
@@ -212,8 +229,10 @@ import {
   Plus,
   Trash2
 } from 'lucide-vue-next'
-import { api } from '../api/client'
+import { useSettings } from '../composables/useSettings'
 import type { AppSettings } from '../types'
+
+const { loadSettings, saveSettings } = useSettings()
 
 const emit = defineEmits(['close'])
 
@@ -319,7 +338,8 @@ const settings = ref<AppSettings>({
   target_language: 'kh',
   male_voice: 'km-KH-PisethNeural',
   female_voice: 'km-KH-SreyMomNeural',
-  chunk_target_seconds: 420
+  chunk_target_seconds: 420,
+  show_srt_time_columns: false
 })
 
 const selectedLang = computed(() => {
@@ -365,7 +385,7 @@ watch(() => settings.value.target_language, (newLang) => {
 
 onMounted(async () => {
   try {
-    const loaded = await api.getSettings()
+    const loaded = await loadSettings()
     if (loaded) {
       if (Array.isArray(loaded.gemini_api_keys) && loaded.gemini_api_keys.length > 0) {
         apiKeys.value = [...loaded.gemini_api_keys]
@@ -387,6 +407,7 @@ onMounted(async () => {
           loaded.female_voice = langMatch.defaultFemale
         }
       }
+      loaded.show_srt_time_columns = Boolean(loaded.show_srt_time_columns)
       settings.value = loaded
       const secs = Number(loaded.chunk_target_seconds) || 420
       chunkLengthMinutes.value = Math.min(60, Math.max(1, Number((secs / 60).toFixed(1))))
@@ -405,7 +426,8 @@ async function save() {
     const validMinutes = Math.min(60, Math.max(1, Number(chunkLengthMinutes.value) || 7))
     chunkLengthMinutes.value = validMinutes
     settings.value.chunk_target_seconds = Math.round(validMinutes * 60)
-    await api.updateSettings(settings.value)
+    settings.value.show_srt_time_columns = Boolean(settings.value.show_srt_time_columns)
+    await saveSettings(settings.value)
     emit('close')
   } catch (err: any) {
     alert(`Failed to save settings: ${err.message}`)
@@ -642,6 +664,60 @@ async function save() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.toggle-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+  padding: 6px 0;
+  width: fit-content;
+
+  .toggle-checkbox {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+
+  .toggle-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 36px;
+    height: 20px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.25);
+    border: 1px solid var(--border-color);
+    transition: all 0.18s ease;
+    flex-shrink: 0;
+  }
+
+  .toggle-thumb {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #cbd5e1;
+    transform: translateX(2px);
+    transition: transform 0.18s ease, background 0.18s ease;
+  }
+
+  .toggle-checkbox:checked + .toggle-switch {
+    background: rgba(59, 130, 246, 0.35);
+    border-color: var(--primary);
+
+    .toggle-thumb {
+      transform: translateX(18px);
+      background: #ffffff;
+    }
+  }
+
+  .toggle-label {
+    font-size: 13px;
+    color: var(--text-main);
+  }
 }
 
 .modal-footer {

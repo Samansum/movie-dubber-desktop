@@ -23,6 +23,7 @@ class AppSettings(BaseModel):
     chunk_audio_gain_db: float = 10.0
     voxcpm_characters_dir: str = r"D:\old work\characters"
     voxcpm_model_id: str = "openbmb/VoxCPM2"
+    show_srt_time_columns: bool = False
 
 def get_settings() -> AppSettings:
     settings = AppSettings()

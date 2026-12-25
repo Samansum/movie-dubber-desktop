@@ -13,7 +13,7 @@
     </td>
 
     <!-- Start Time -->
-    <td class="col-time">
+    <td v-if="showTimeColumns" class="col-time">
       <input
         ref="startInputRef"
         v-model="localStart"
@@ -25,7 +25,7 @@
     </td>
 
     <!-- End Time -->
-    <td class="col-time">
+    <td v-if="showTimeColumns" class="col-time">
       <input
         ref="endInputRef"
         v-model="localEnd"
@@ -117,6 +117,7 @@ const props = defineProps<{
   projectId: string
   isActive?: boolean
   characterVoices?: string[]
+  showTimeColumns?: boolean
 }>()
 
 const emit = defineEmits<{

@@ -98,8 +98,8 @@
           <thead>
             <tr>
               <th class="col-num">#</th>
-              <th class="col-time">Start</th>
-              <th class="col-time">End</th>
+              <th v-if="showSrtTimeColumns" class="col-time">Start</th>
+              <th v-if="showSrtTimeColumns" class="col-time">End</th>
               <th class="col-text">Subtitle Text</th>
               <th class="col-voice">Voice</th>
               <th class="col-actions">Actions</th>
@@ -115,6 +115,7 @@
               :project-id="projectId"
               :is-active="activeEntryId === entry.id"
               :character-voices="voxcpmCharacters"
+              :show-time-columns="showSrtTimeColumns"
               @update-entry="(updated, immediate) => onUpdateEntry(idx, updated, immediate)"
               @regenerate-audio="onRegenerateEntryAudio"
               @delete-entry="onDeleteEntry"
@@ -160,6 +161,7 @@ import type { ChunkMeta, SrtEntry } from '../types'
 import SrtEntryRow from './SrtEntryRow.vue'
 import { useProject } from '../composables/useProject'
 import { useVideoPlayer } from '../composables/useVideoPlayer'
+import { useSettings } from '../composables/useSettings'
 
 const props = defineProps<{
   chunk: ChunkMeta
@@ -180,6 +182,7 @@ const {
   clearChunkCache
 } = useProject()
 const { currentTime, isPlaying, formatTime, seekTo, togglePlay, play, videoRef } = useVideoPlayer()
+const { showSrtTimeColumns } = useSettings()
 
 const isClearingGroupCache = ref(false)
 

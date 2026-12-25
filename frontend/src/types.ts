@@ -95,6 +95,7 @@ export interface AppSettings {
   female_voice: string
   chunk_target_seconds: number
   voxcpm_characters_dir?: string
+  show_srt_time_columns?: boolean
 }
 
 declare global {
