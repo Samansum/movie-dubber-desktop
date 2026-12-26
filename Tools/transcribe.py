@@ -40,6 +40,7 @@ HANGING_CHARS = 2     # this few words after a comma, then silence, open the nex
 HANGING_GAP = 20.0    # only if the silence is at most this long
 STRAY_CHARS = 5       # this few words by "another speaker" mid-sentence are relabelled
 STRAY_TIME = 0.4      # ...only if also this brief (seconds); longer is a real reply
+PHRASE_GAP = 0.2      # speakers only change at a comma or a pause longer than this
 SENTENCE_ENDS = ("。", "！", "？", "!", "?", ".", "…")
 COMMAS = ("，", "、", "；", ",", ";")
 # makes Whisper write punctuation for Chinese
@@ -194,7 +195,7 @@ def build_cues(segments, to_original, turns, names=()):
                 w[1] += pause
             continue
         # the same after a comma, but only for one or two characters: 他, 我想
-        if HARD_GAP < pause <= HANGING_GAP:
+        if MAX_GAP < pause <= HANGING_GAP:
             for j in range(i - 1, max(i - 2 - HANGING_CHARS, 0), -1):
                 if words[j - 1][2].strip().endswith(COMMAS + SENTENCE_ENDS):
                     tail = "".join(w[2] for w in words[j:i]).strip()
@@ -219,6 +220,19 @@ def build_cues(segments, to_original, turns, names=()):
         sentences[-1].append(word)
 
     for sentence in sentences:
+        # one speaker per phrase (the one talking longest), so a speaker change
+        # detected mid-phrase never cuts a word: 客 | 气 | 了
+        begin = 0
+        for i, word in enumerate(sentence):
+            if (i + 1 == len(sentence) or word[2].strip().endswith(COMMAS)
+                    or sentence[i + 1][0] - word[1] > PHRASE_GAP):
+                talk = {}
+                for w in sentence[begin:i + 1]:
+                    talk[w[3]] = talk.get(w[3], 0) + w[1] - w[0]
+                speaker = max(talk, key=talk.get)
+                for w in sentence[begin:i + 1]:
+                    w[3] = speaker
+                begin = i + 1
         # 2. split where the speaker changes; a few stray words are relabelled
         runs = []
         for word in sentence:
