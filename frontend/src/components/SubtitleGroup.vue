@@ -149,14 +149,18 @@
             <SrtEntryRow
               v-for="(entry, idx) in entries"
               :key="entry.id || idx"
+              :ref="el => setEntryRowRef(idx, el)"
               :entry="entry"
               :index="idx"
               :chunk-index="chunk.chunk_index"
               :project-id="projectId"
               :is-active="activeEntryId === entry.id"
+              :is-just-split="justSplitIndex === idx"
               :character-voices="voxcpmCharacters"
               :show-time-columns="showSrtTimeColumns"
               @update-entry="(updated, immediate) => onUpdateEntry(idx, updated, immediate)"
+              @split-entry="onSplitEntry"
+              @merge-with-prev="onMergeWithPrev"
               @regenerate-audio="onRegenerateEntryAudio"
               @delete-entry="onDeleteEntry"
               @seek-video="onSeekVideo"
@@ -186,7 +190,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import {
   ChevronRight,
   ChevronDown,
@@ -201,7 +205,7 @@ import {
   FileUp
 } from 'lucide-vue-next'
 import type { ChunkMeta, SrtEntry } from '../types'
-import SrtEntryRow from './SrtEntryRow.vue'
+import SrtEntryRow, { type SplitEntryPayload } from './SrtEntryRow.vue'
 import { useProject } from '../composables/useProject'
 import { useVideoPlayer } from '../composables/useVideoPlayer'
 import { useSettings } from '../composables/useSettings'
@@ -276,6 +280,17 @@ function toggleExpanded() {
 
 const entries = ref<SrtEntry[]>([...(props.chunk.entries || [])])
 const hasUnsavedChanges = ref(false)
+const justSplitIndex = ref<number | null>(null)
+let justSplitTimer: any = null
+const entryRowRefs = ref<Record<number, InstanceType<typeof SrtEntryRow> | null>>({})
+
+function setEntryRowRef(idx: number, el: any) {
+  if (el) {
+    entryRowRefs.value[idx] = el
+  } else {
+    delete entryRowRefs.value[idx]
+  }
+}
 
 watch(() => props.chunk.entries, (newEntries) => {
   if (newEntries) {
@@ -518,6 +533,111 @@ function onUpdateEntry(idx: number, updated: SrtEntry, immediate = true) {
 
 function onDeleteEntry(idx: number) {
   entries.value.splice(idx, 1)
+  entries.value.forEach((e, i) => { e.id = i + 1 })
+  triggerSave(true)
+}
+
+function stripBracketTags(text: string): string {
+  return (text || '').replace(/\[[^\[\]]+\]/g, '').trim()
+}
+
+function onSplitEntry(payload: SplitEntryPayload) {
+  const { index, part1Text, part1Voice, part1Effect, part2Text, part2Voice, part2Effect } = payload
+  const original = entries.value[index]
+  if (!original) return
+
+  const startMs = original.start_ms ?? 0
+  const endMs = Math.max(startMs + 2, original.end_ms ?? (startMs + 2000))
+  const duration = endMs - startMs
+
+  let splitMs: number | null = null
+
+  // 1. Playhead-aware split if video playhead is currently inside this entry
+  if (isChunkCurrent.value) {
+    const relTimeMs = Math.round((currentTime.value - props.chunk.start_time) * 1000)
+    const margin = Math.min(150, Math.floor(duration / 4))
+    if (relTimeMs >= startMs + margin && relTimeMs <= endMs - margin) {
+      splitMs = relTimeMs
+    }
+  }
+
+  // 2. Proportional split by plain text length
+  if (splitMs === null) {
+    const len1 = Math.max(1, stripBracketTags(part1Text).length)
+    const len2 = Math.max(1, stripBracketTags(part2Text).length)
+    const ratio = len1 / (len1 + len2)
+    const minSlice = Math.min(300, Math.floor(duration / 2))
+    const rawSplit = startMs + Math.round(duration * ratio)
+    splitMs = Math.max(startMs + minSlice, Math.min(endMs - minSlice, rawSplit))
+  }
+
+  const firstEntry: SrtEntry = {
+    ...original,
+    start_ms: startMs,
+    end_ms: splitMs,
+    start: msToSrt(startMs),
+    end: msToSrt(splitMs),
+    text: part1Text,
+    voice_profile: part1Voice,
+    voice_effect: part1Effect
+  }
+
+  const secondEntry: SrtEntry = {
+    id: original.id + 1,
+    start_ms: splitMs,
+    end_ms: endMs,
+    start: msToSrt(splitMs),
+    end: msToSrt(endMs),
+    text: part2Text,
+    voice_profile: part2Voice,
+    voice_effect: part2Effect
+  }
+
+  entries.value.splice(index, 1, firstEntry, secondEntry)
+  entries.value.forEach((e, i) => { e.id = i + 1 })
+
+  justSplitIndex.value = index + 1
+  if (justSplitTimer) clearTimeout(justSplitTimer)
+  justSplitTimer = setTimeout(() => {
+    justSplitIndex.value = null
+  }, 1600)
+
+  triggerSave(true)
+
+  nextTick(() => {
+    entryRowRefs.value[index + 1]?.focusVoiceSelect()
+  })
+}
+
+function onMergeWithPrev(idx: number) {
+  if (idx <= 0 || idx >= entries.value.length) return
+  const prev = entries.value[idx - 1]
+  const curr = entries.value[idx]
+  if (!prev || !curr) return
+
+  const prevBody = stripBracketTags(prev.text)
+  const currBody = stripBracketTags(curr.text)
+  const mergedBody = [prevBody, currBody].filter(Boolean).join(' ')
+
+  // Preserve leading tags from the previous entry
+  const leadingTagsMatch = (prev.text || '').match(/^(?:\[[^\[\]]+\]\s*)+/)
+  const prefix = leadingTagsMatch ? leadingTagsMatch[0].trim() : ''
+  const mergedText = prefix ? (mergedBody ? `${prefix} ${mergedBody}` : prefix) : mergedBody
+
+  const startMs = Math.min(prev.start_ms ?? 0, curr.start_ms ?? 0)
+  const endMs = Math.max(prev.end_ms ?? startMs, curr.end_ms ?? startMs)
+
+  const mergedEntry: SrtEntry = {
+    ...prev,
+    start_ms: startMs,
+    end_ms: endMs,
+    start: msToSrt(startMs),
+    end: msToSrt(endMs),
+    text: mergedText
+  }
+
+  entries.value.splice(idx - 1, 2, mergedEntry)
+  entries.value.forEach((e, i) => { e.id = i + 1 })
   triggerSave(true)
 }
 

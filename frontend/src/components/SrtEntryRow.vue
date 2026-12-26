@@ -1,7 +1,7 @@
 <template>
   <tr
     class="srt-row"
-    :class="{ 'is-active': isActive }"
+    :class="{ 'is-active': isActive, 'is-just-split': isJustSplit }"
     :data-entry-id="entry.id"
     :data-chunk-index="chunkIndex"
   >
@@ -45,7 +45,11 @@
         rows="2"
         @blur="onTextBlur"
         @change="onTextChange"
-        placeholder="Enter translated subtitle text..."
+        @click="updateCursorPos"
+        @keyup="updateCursorPos"
+        @select="updateCursorPos"
+        @keydown.alt.s.prevent="onSplitClick"
+        placeholder="Enter translated subtitle text (add \ where you want to split)..."
       ></textarea>
     </td>
 
@@ -105,6 +109,27 @@
 
     <!-- Action Buttons -->
     <td class="col-actions">
+      <!-- Split Entry -->
+      <button
+        class="btn btn-icon split-btn"
+        :disabled="!canSplit"
+        title="Split entry into two (splits at '\', text cursor, or midpoint; Alt+S)"
+        @mousedown.prevent
+        @click="onSplitClick"
+      >
+        <Scissors :size="14" />
+      </button>
+
+      <!-- Merge with Previous Entry -->
+      <button
+        v-if="index > 0"
+        class="btn btn-icon merge-btn"
+        title="Merge with previous entry"
+        @click="$emit('merge-with-prev', index)"
+      >
+        <ArrowUpToLine :size="14" />
+      </button>
+
       <!-- Reload / Regenerate Audio Icon -->
       <button
         class="btn btn-icon reload-btn"
@@ -137,8 +162,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { RefreshCw, Volume2, Trash2 } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { RefreshCw, Volume2, Trash2, Scissors, ArrowUpToLine } from 'lucide-vue-next'
 import type { SrtEntry } from '../types'
 import { api } from '../api/client'
 import {
@@ -153,12 +178,25 @@ const props = defineProps<{
   chunkIndex: number
   projectId: string
   isActive?: boolean
+  isJustSplit?: boolean
   characterVoices?: string[]
   showTimeColumns?: boolean
 }>()
 
+export interface SplitEntryPayload {
+  index: number
+  part1Text: string
+  part1Voice: string
+  part1Effect: string
+  part2Text: string
+  part2Voice: string
+  part2Effect: string
+}
+
 const emit = defineEmits<{
   (e: 'update-entry', entry: SrtEntry, immediate?: boolean): void
+  (e: 'split-entry', payload: SplitEntryPayload): void
+  (e: 'merge-with-prev', index: number): void
   (e: 'regenerate-audio', entry: SrtEntry): void
   (e: 'delete-entry', index: number): void
   (e: 'seek-video', start: string): void
@@ -275,6 +313,104 @@ const endInputRef = ref<HTMLInputElement | null>(null)
 const voiceSelectRef = ref<HTMLSelectElement | null>(null)
 const effectSelectRef = ref<HTMLSelectElement | null>(null)
 const textInputRef = ref<HTMLTextAreaElement | null>(null)
+const lastCursorPos = ref<number | null>(null)
+
+function updateCursorPos() {
+  if (textInputRef.value) {
+    lastCursorPos.value = textInputRef.value.selectionStart
+  }
+}
+
+const canSplit = computed(() => {
+  const plain = (localText.value || '').replace(/\[[^\[\]]+\]/g, '').replace(/\\/g, '').trim()
+  return plain.length > 0
+})
+
+function findSmartSplitIndex(text: string): number {
+  // 1. Explicit backslash delimiter '\'
+  const slashIdx = text.indexOf('\\')
+  if (slashIdx !== -1) {
+    return slashIdx
+  }
+
+  // 2. Active/last text cursor position (if strictly inside the text)
+  const cursor = textInputRef.value && document.activeElement === textInputRef.value
+    ? textInputRef.value.selectionStart
+    : lastCursorPos.value
+  if (cursor !== null && cursor > 0 && cursor < text.length) {
+    return cursor
+  }
+
+  // 3. Newline fallback
+  const newlineIdx = text.indexOf('\n')
+  if (newlineIdx > 0 && newlineIdx < text.length - 1) {
+    return newlineIdx
+  }
+
+  // 4. Dialogue dash fallback (after leading tags)
+  const dashMatch = text.match(/\s+[-—]\s+/)
+  if (dashMatch && dashMatch.index !== undefined && dashMatch.index > 0) {
+    return dashMatch.index
+  }
+
+  // 5. Nearest space around midpoint of body text
+  const leadingTagsMatch = text.match(/^(?:\[[^\[\]]+\]\s*)+/)
+  const bodyStart = leadingTagsMatch ? leadingTagsMatch[0].length : 0
+  const mid = bodyStart + Math.floor((text.length - bodyStart) / 2)
+  const spaceAfter = text.indexOf(' ', mid)
+  const spaceBefore = text.lastIndexOf(' ', mid)
+  if (spaceAfter !== -1 && (spaceBefore <= bodyStart || spaceAfter - mid <= mid - spaceBefore)) {
+    return spaceAfter
+  }
+  if (spaceBefore > bodyStart) {
+    return spaceBefore
+  }
+  return mid
+}
+
+function onSplitClick() {
+  if (!canSplit.value) return
+  const raw = localText.value || ''
+  const splitIdx = findSmartSplitIndex(raw)
+  const isSlash = raw[splitIdx] === '\\'
+
+  const rawPart1 = raw.slice(0, splitIdx).replace(/\\+$/, '').trim()
+  const rawPart2 = raw.slice(isSlash ? splitIdx + 1 : splitIdx).replace(/^\\+/, '').trim()
+
+  // Resolve voice & effect for part 1
+  const chars = props.characterVoices || []
+  const part1Voice = resolveCurrentVoice(rawPart1, localVoice.value)
+  const part1Effect = detectEffectFromText(rawPart1) ?? localEffect.value ?? 'none'
+  const part1Text = formatTextWithTags(rawPart1, part1Voice, part1Effect)
+
+  // Resolve voice & effect for part 2 (check explicit tags first; otherwise keep part 1's voice)
+  const explicitChar2 = detectCharacterFromText(rawPart2, chars)
+  const explicitGender2 = detectGenderFromText(rawPart2)
+  const part2Voice = explicitChar2 || explicitGender2 || part1Voice
+  const part2Effect = detectEffectFromText(rawPart2) ?? localEffect.value ?? 'none'
+  const part2Text = formatTextWithTags(rawPart2, part2Voice, part2Effect)
+
+  localText.value = part1Text
+  localVoice.value = part1Voice
+  localEffect.value = part1Effect
+  lastCursorPos.value = null
+
+  emit('split-entry', {
+    index: props.index,
+    part1Text,
+    part1Voice,
+    part1Effect,
+    part2Text,
+    part2Voice,
+    part2Effect
+  })
+}
+
+function focusVoiceSelect() {
+  voiceSelectRef.value?.focus()
+}
+
+defineExpose({ focusVoiceSelect })
 
 watch(() => props.entry, (newVal) => {
   const active = typeof document !== 'undefined' ? document.activeElement : null
@@ -442,6 +578,10 @@ function previewAudio() {
     background: rgba(255, 255, 255, 0.02);
   }
 
+  &.is-just-split {
+    animation: splitRowFlash 1.5s ease-out;
+  }
+
   &.is-active {
     background: rgba(59, 130, 246, 0.14);
     box-shadow: inset 3px 0 0 var(--accent);
@@ -583,9 +723,17 @@ function previewAudio() {
 }
 
 .col-actions {
-  width: 105px;
+  width: 145px;
   white-space: nowrap;
   text-align: right;
+
+  .split-btn:hover:not(:disabled) {
+    color: var(--primary);
+  }
+
+  .merge-btn:hover:not(:disabled) {
+    color: var(--accent);
+  }
 
   .reload-btn:hover {
     color: var(--accent);
@@ -597,6 +745,15 @@ function previewAudio() {
 
   .delete-btn:hover {
     color: var(--danger);
+  }
+}
+
+@keyframes splitRowFlash {
+  0% {
+    background: rgba(59, 130, 246, 0.28);
+  }
+  100% {
+    background: transparent;
   }
 }
 </style>
