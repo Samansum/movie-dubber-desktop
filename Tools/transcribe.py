@@ -41,6 +41,10 @@ HANGING_GAP = 20.0    # only if the silence is at most this long
 STRAY_CHARS = 5       # this few words by "another speaker" mid-sentence are relabelled
 STRAY_TIME = 0.4      # ...only if also this brief (seconds); longer is a real reply
 PHRASE_GAP = 0.2      # speakers only change at a comma or a pause longer than this
+RETRY_THRESHOLD = 0.2  # looser voice detection, for retries only
+HOLE_MIN = 1.0        # speech this long without words is transcribed again
+HOLE_JOIN = 2.0       # holes this close are retried together
+HOLE_PAD = 0.5        # extra audio on each side of a retry
 SENTENCE_ENDS = ("。", "！", "？", "!", "?", ".", "…")
 COMMAS = ("，", "、", "；", ",", ";")
 # makes Whisper write punctuation for Chinese
@@ -60,9 +64,9 @@ def resolve_model_path(model_name):
     return cached if os.path.exists(cached) else model_name
 
 
-def extract_speech(audio):
+def extract_speech(audio, threshold=0.5):
     """Return the speech-only audio and the original (start, end) of each part."""
-    options = VadOptions(threshold=0.5, min_silence_duration_ms=500, speech_pad_ms=200)
+    options = VadOptions(threshold=threshold, min_silence_duration_ms=500, speech_pad_ms=200)
     regions = [(r["start"], r["end"]) for r in get_speech_timestamps(audio, options)]
     if not regions:
         return None, []
@@ -148,6 +152,51 @@ def split_long(words, blocked):
 
     cut = max(choices, key=score)
     return split_long(words[:cut], blocked) + split_long(words[cut:], blocked)
+
+
+def find_holes(spans, words):
+    """Stretches of speech (at least HOLE_MIN long) that have no words."""
+    holes = []
+    for start, end in spans:
+        for w in words:
+            a, b = w["start"], min(w["end"], w["start"] + MAX_WORD)
+            if b <= start or a >= end:
+                continue
+            if a - start >= HOLE_MIN:
+                holes.append((start, a))
+            start = max(start, b)
+        if end - start >= HOLE_MIN:
+            holes.append((start, end))
+    return holes
+
+
+def fill_holes(segments, audio, regions, transcribe):
+    """Transcribe skipped speech again on its own. All times are original times."""
+    words = sorted((w for seg in segments for w in seg["words"]), key=lambda w: w["start"])
+    holes = find_holes(regions, words)
+    clips = []  # neighbouring holes share one clip, for more context
+    for start, end in holes:
+        if clips and start - clips[-1][1] <= HOLE_JOIN and end - clips[-1][0] <= 28:
+            clips[-1][1] = end
+        else:
+            clips.append([start, end])
+
+    added = []
+    for n, (start, end) in enumerate(clips, 1):
+        print(f"Retrying skipped speech {n}/{len(clips)}: {timestamp(start)}")
+        offset = max(start - HOLE_PAD, 0)
+        clip = audio[int(offset * SAMPLE_RATE):int((end + HOLE_PAD) * SAMPLE_RATE)]
+        for seg in transcribe(clip)["segments"]:
+            new = []
+            for w in seg.get("words", []):
+                a, b = w["start"] + offset, w["end"] + offset
+                if any(x <= (a + b) / 2 <= y for x, y in holes):  # not already written
+                    new.append({**w, "start": a, "end": b})
+            if new:
+                added.append({"words": new})
+    print(f"Recovered {sum(len(s['words']) for s in added)} words")
+    return sorted((s for s in segments + added if s["words"]),
+                  key=lambda s: s["words"][0]["start"])
 
 
 def build_cues(segments, to_original, turns, names=()):
@@ -415,19 +464,33 @@ def main():
     print(f"Loading {model_path} on {device}...")
     model = whisper.load_model(model_path, device=device)
 
-    result = model.transcribe(
-        speech,
-        language=None if args.language == "auto" else args.language,
-        initial_prompt=ZH_PROMPT if args.language == "zh" else None,
-        carry_initial_prompt=args.language == "zh",
-        fp16=device == "cuda",
-        word_timestamps=True,
-        condition_on_previous_text=False,  # reduces repeated-text loops
-        verbose=False,
-    )
+    def transcribe(clip):
+        return model.transcribe(
+            clip,
+            language=None if args.language == "auto" else args.language,
+            initial_prompt=ZH_PROMPT if args.language == "zh" else None,
+            carry_initial_prompt=args.language == "zh",
+            fp16=device == "cuda",
+            word_timestamps=True,
+            condition_on_previous_text=False,  # reduces repeated-text loops
+            verbose=False,
+        )
+
+    result = transcribe(speech)
+
+    # back to original times, then retry whatever Whisper skipped
+    to_original = make_time_mapper(regions)
+    segments = []
+    for seg in result["segments"]:
+        words = [{**w, "start": to_original(w["start"]),
+                  "end": to_original(w["end"], is_end=True)} for w in seg.get("words", [])]
+        segments.append({"words": words})
+    # also retry quieter speech that the main pass never heard
+    _, loose = extract_speech(audio, RETRY_THRESHOLD)
+    segments = fill_holes(segments, audio, loose, transcribe)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    cues = build_cues(result["segments"], make_time_mapper(regions), turns, names)
+    cues = build_cues(segments, lambda t, is_end=False: t, turns, names)
     cues = merge_short([c for c in cues if c[2].strip()])
     with args.output.open("w", encoding="utf-8") as srt:
         for i, (start, end, text, speaker, _) in enumerate(cues, 1):
