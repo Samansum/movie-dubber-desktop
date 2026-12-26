@@ -29,7 +29,7 @@
           <span class="toggle-track">
             <span class="toggle-thumb"></span>
           </span>
-          <span class="toggle-text">Auto scroll</span>
+          <span class="toggle-text">Scroll</span>
         </button>
 
         <button
@@ -38,6 +38,17 @@
           @click="toggleAllExpanded"
         >
           {{ allExpanded ? 'Collapse All' : 'Expand All' }}
+        </button>
+
+        <!-- Refresh SRTs button -->
+        <button
+          class="btn btn-outline btn-sm refresh-srts-btn"
+          :disabled="!projectId || isRefreshingSrts"
+          :title="!projectId ? 'No project loaded' : 'Reload SRT files from disk'"
+          @click="handleRefreshSrts"
+        >
+          <RefreshCw :size="12" :class="{ spin: isRefreshingSrts }" />
+          <span>Refresh</span>
         </button>
 
         <!-- Clear cache button -->
@@ -49,7 +60,7 @@
         >
           <Loader2 v-if="isClearingCache" :size="12" class="spin" />
           <Trash2 v-else :size="12" />
-          <span>Clear cache</span>
+          <span>Cache</span>
         </button>
       </div>
     </div>
@@ -79,7 +90,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
-import { Search, Layers, Trash2, Loader2 } from 'lucide-vue-next'
+import { Search, Layers, Trash2, Loader2, RefreshCw } from 'lucide-vue-next'
 import type { ChunkMeta } from '../types'
 import SubtitleGroup from './SubtitleGroup.vue'
 import { useVideoPlayer } from '../composables/useVideoPlayer'
@@ -91,7 +102,16 @@ const props = defineProps<{
 }>()
 
 const { currentTime, isPlaying } = useVideoPlayer()
-const { isAudioProcessing, isClearingCache, clearCache } = useProject()
+const { isAudioProcessing, isClearingCache, isRefreshingSrts, clearCache, refreshSrts } = useProject()
+
+async function handleRefreshSrts() {
+  if (!props.projectId || isRefreshingSrts.value) return
+  try {
+    await refreshSrts()
+  } catch (err: any) {
+    alert(`Failed to refresh SRT files: ${err?.message || err}`)
+  }
+}
 
 async function handleClearCache() {
   if (!props.projectId || isAudioProcessing.value || isClearingCache.value) return
@@ -476,6 +496,25 @@ onUnmounted(() => {
   .btn-sm {
     padding: 4px 10px;
     font-size: 11px;
+  }
+
+  .refresh-srts-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text-muted);
+    transition: all 0.15s ease;
+
+    &:hover:not(:disabled) {
+      color: var(--text-main);
+      border-color: #3f424a;
+      background: rgba(37, 39, 44, 0.9);
+    }
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
   }
 
   .clear-cache-btn {

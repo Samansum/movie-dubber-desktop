@@ -7,6 +7,7 @@ const projectList = ref<ProjectSummary[]>([])
 const voxcpmCharacters = ref<string[]>([])
 const isLoading = ref<boolean>(false)
 const isClearingCache = ref<boolean>(false)
+const isRefreshingSrts = ref<boolean>(false)
 const statusMessage = ref<string>('')
 const errorMessage = ref<string | null>(null)
 const activeChunkIndex = ref<number>(0)
@@ -351,12 +352,44 @@ export function useProject() {
     }
   }
 
+  async function refreshSrts() {
+    if (!currentProject.value || isRefreshingSrts.value) return
+    const pid = currentProject.value.id
+    isRefreshingSrts.value = true
+    errorMessage.value = null
+    try {
+      const updated = await api.getProject(pid)
+      if (currentProject.value && currentProject.value.id === pid) {
+        const existingByIndex = new Map(
+          currentProject.value.chunks.map(c => [c.chunk_index, c])
+        )
+        updated.chunks = updated.chunks.map(newChunk => {
+          const prev = existingByIndex.get(newChunk.chunk_index)
+          if (!prev) return newChunk
+          return {
+            ...newChunk,
+            isGeneratingAudio: prev.isGeneratingAudio,
+            isRegeneratingSub: prev.isRegeneratingSub,
+            dubbed_audio_version: prev.dubbed_audio_version
+          }
+        })
+        currentProject.value = updated
+      }
+    } catch (err: any) {
+      errorMessage.value = err.message || 'Failed to refresh SRT files'
+      throw err
+    } finally {
+      isRefreshingSrts.value = false
+    }
+  }
+
   return {
     currentProject,
     projectList,
     voxcpmCharacters,
     isLoading,
     isClearingCache,
+    isRefreshingSrts,
     isAudioProcessing,
     statusMessage,
     errorMessage,
@@ -373,6 +406,7 @@ export function useProject() {
     regenerateEntryAudio,
     clearChunkCache,
     clearCache,
+    refreshSrts,
     exportVideo,
     retryBackgroundExtraction
   }
