@@ -10,6 +10,8 @@ export interface SrtEntry {
   voice_profile: 'Male' | 'Female' | string
   voice_effect?: string
   loading?: boolean
+  has_audio?: boolean
+  audio_duration_ms?: number | null
 }
 
 export interface ChunkMeta {

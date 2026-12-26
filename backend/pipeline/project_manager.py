@@ -21,10 +21,12 @@ from backend.pipeline.gemini_transcriber import (
     parse_srt,
     format_srt,
     transcribe_and_translate_chunk,
-    fix_srt_entry_timestamps
+    fix_srt_entry_timestamps,
+    ms_to_srt_time,
+    srt_time_to_ms
 )
 from backend.pipeline.audio_aligner import build_chunk_dubbed_audio
-from backend.pipeline.tts_engine import generate_tts_audio
+from backend.pipeline.tts_engine import generate_tts_audio, SAMPLE_RATE
 
 def sanitize_folder_name(name: str) -> str:
     """Removes invalid characters for Windows filesystem directory names."""
@@ -423,6 +425,8 @@ class ProjectManager:
                     with open(srt_file_path, "r", encoding="utf-8") as sf:
                         content = sf.read()
                         entries = parse_srt(content, default_voice="Male")
+                        ch_idx = chunk.get("chunk_index", 0)
+                        entries = self._attach_entry_audio_meta(project_dir, ch_idx, entries)
                         chunk["entries"] = entries
                         chunk["entries_count"] = len(entries)
                 except Exception as e:
@@ -449,11 +453,71 @@ class ProjectManager:
             return True
         return False
 
+    def _attach_entry_audio_meta(
+        self,
+        project_dir: Path,
+        chunk_index: int,
+        entries: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Attaches has_audio and audio_duration_ms (from cached 24kHz PCM) to each entry."""
+        temp_dir = project_dir / "temp"
+        tts_dir = project_dir / "tts"
+        for idx, entry in enumerate(entries):
+            entry_id = entry.get("id", idx + 1)
+            pcm_path = temp_dir / f"entry_{chunk_index}_{entry_id}.pcm"
+            mp3_path = tts_dir / f"chunk_{chunk_index}_entry_{entry_id}.mp3"
+
+            has_audio = False
+            audio_duration_ms: Optional[int] = None
+
+            if pcm_path.exists() and pcm_path.stat().st_size > 0:
+                pcm_size = pcm_path.stat().st_size
+                audio_duration_ms = int(round((pcm_size // 2) * 1000.0 / float(SAMPLE_RATE)))
+                has_audio = True
+            elif mp3_path.exists() and mp3_path.stat().st_size > 100:
+                has_audio = True
+
+            entry["has_audio"] = has_audio
+            entry["audio_duration_ms"] = audio_duration_ms
+        return entries
+
+    def get_chunk_entry_audio_meta(self, project_id: str, chunk_index: int) -> Dict[int, Dict[str, Any]]:
+        """Returns {entry_id: {has_audio, audio_duration_ms}} for all cached entry files in a chunk."""
+        project_dir = self.base_dir / project_id
+        temp_dir = project_dir / "temp"
+        tts_dir = project_dir / "tts"
+        meta: Dict[int, Dict[str, Any]] = {}
+
+        if temp_dir.exists():
+            prefix = f"entry_{chunk_index}_"
+            for p in temp_dir.glob(f"{prefix}*.pcm"):
+                stem_rest = p.stem[len(prefix):]
+                if stem_rest.isdigit():
+                    eid = int(stem_rest)
+                    size = p.stat().st_size
+                    if size > 0:
+                        meta[eid] = {
+                            "has_audio": True,
+                            "audio_duration_ms": int(round((size // 2) * 1000.0 / float(SAMPLE_RATE))),
+                        }
+
+        if tts_dir.exists():
+            prefix = f"chunk_{chunk_index}_entry_"
+            for p in tts_dir.glob(f"{prefix}*.mp3"):
+                stem_rest = p.stem[len(prefix):]
+                if stem_rest.isdigit():
+                    eid = int(stem_rest)
+                    if eid not in meta and p.stat().st_size > 100:
+                        meta[eid] = {"has_audio": True, "audio_duration_ms": None}
+
+        return meta
+
     def save_chunk_entries(
         self,
         project_id: str,
         chunk_index: int,
-        entries: List[Dict[str, Any]]
+        entries: List[Dict[str, Any]],
+        preserve_overlap: bool = False,
     ) -> Dict[str, Any]:
         """Saves updated SRT entries for a chunk."""
         project_dir = self.base_dir / project_id
@@ -463,8 +527,33 @@ class ProjectManager:
         subtitle_num = chunk_index + 1
         srt_file_path = srts_dir / f"subtitle_{subtitle_num}.srt"
 
-        # Apply sequential timestamp corrections (Rules 1-4)
-        fixed_entries = fix_srt_entry_timestamps(entries)
+        if preserve_overlap:
+            fixed_entries = []
+            for idx, e in enumerate(entries):
+                item = dict(e)
+                s_ms = item.get("start_ms")
+                if s_ms is None and item.get("start"):
+                    s_ms = srt_time_to_ms(str(item["start"]))
+                s_ms = max(0, int(round(float(s_ms or 0))))
+
+                e_ms = item.get("end_ms")
+                if e_ms is None and item.get("end"):
+                    e_ms = srt_time_to_ms(str(item["end"]))
+                e_ms = int(round(float(e_ms if e_ms is not None else s_ms + 1000)))
+                if e_ms <= s_ms:
+                    e_ms = s_ms + 100
+
+                item["id"] = item.get("id", idx + 1)
+                item["start_ms"] = s_ms
+                item["end_ms"] = e_ms
+                item["start"] = ms_to_srt_time(s_ms)
+                item["end"] = ms_to_srt_time(e_ms)
+                fixed_entries.append(item)
+        else:
+            # Apply sequential timestamp corrections (Rules 1-4)
+            fixed_entries = fix_srt_entry_timestamps(entries)
+
+        fixed_entries = self._attach_entry_audio_meta(project_dir, chunk_index, fixed_entries)
 
         srt_content = format_srt(fixed_entries)
         with open(srt_file_path, "w", encoding="utf-8") as f:
@@ -718,9 +807,12 @@ class ProjectManager:
             settings = get_settings()
             project_dir = self.base_dir / project_id
             tts_dir = project_dir / "tts"
+            temp_dir = project_dir / "temp"
             tts_dir.mkdir(exist_ok=True)
+            temp_dir.mkdir(exist_ok=True)
             
             entry_tts_path = str(tts_dir / f"chunk_{chunk_index}_entry_{entry_id}.mp3")
+            entry_pcm_path = str(temp_dir / f"entry_{chunk_index}_{entry_id}.pcm")
             
             from backend.pipeline.voxcpm_engine import generate_voxcpm_audio, is_voxcpm_character_tag
             from backend.pipeline.voice_effects import extract_effect_tag, normalize_voice_effect
@@ -736,6 +828,7 @@ class ProjectManager:
                     output_path=entry_tts_path,
                     voice_profile=voice_profile,
                     default_character=char_tag or default_character,
+                    pcm_path=entry_pcm_path,
                     voice_effect=resolved_effect,
                 )
             else:
@@ -745,6 +838,7 @@ class ProjectManager:
                     voice_profile=voice_profile,
                     custom_male=settings.male_voice,
                     custom_female=settings.female_voice,
+                    pcm_path=entry_pcm_path,
                     voice_effect=resolved_effect,
                 )
 

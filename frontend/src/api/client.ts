@@ -59,11 +59,16 @@ export const api = {
     if (!res.ok) throw new Error('Failed to delete project')
   },
 
-  async saveChunkEntries(projectId: string, chunkIndex: number, entries: SrtEntry[]): Promise<{ success: boolean; entries_count: number; entries: SrtEntry[] }> {
+  async saveChunkEntries(
+    projectId: string,
+    chunkIndex: number,
+    entries: SrtEntry[],
+    preserveOverlap: boolean = false
+  ): Promise<{ success: boolean; entries_count: number; entries: SrtEntry[] }> {
     const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/save-entries`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chunk_index: chunkIndex, entries })
+      body: JSON.stringify({ chunk_index: chunkIndex, entries, preserve_overlap: preserveOverlap })
     })
     if (!res.ok) throw new Error('Failed to save subtitle entries')
     return await res.json()
@@ -102,7 +107,7 @@ export const api = {
     force: boolean = false,
     ttsEngine: TtsEngine = 'edge-tts',
     defaultCharacter?: string
-  ): Promise<string> {
+  ): Promise<{ dubbed_audio_path: string; entry_audio_meta?: Record<string, { has_audio: boolean; audio_duration_ms: number | null }> }> {
     const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/generate-chunk-audio`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -117,8 +122,7 @@ export const api = {
       const err = await res.json().catch(() => ({}))
       throw new Error(err.detail || 'Failed to generate chunk dubbed audio')
     }
-    const data = await res.json()
-    return data.dubbed_audio_path
+    return await res.json()
   },
 
   async regenerateEntryAudio(
@@ -130,7 +134,7 @@ export const api = {
     ttsEngine: TtsEngine = 'edge-tts',
     defaultCharacter?: string,
     voiceEffect?: string
-  ): Promise<string> {
+  ): Promise<{ audio_path: string; entry_audio_meta?: Record<string, { has_audio: boolean; audio_duration_ms: number | null }> }> {
     const res = await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(projectId)}/regenerate-entry-audio`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -148,8 +152,7 @@ export const api = {
       const err = await res.json().catch(() => ({}))
       throw new Error(err.detail || 'Failed to generate entry audio')
     }
-    const data = await res.json()
-    return data.audio_path
+    return await res.json()
   },
 
   async getVoxCpmCharacters(): Promise<string[]> {

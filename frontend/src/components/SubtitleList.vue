@@ -85,6 +85,16 @@
         />
       </template>
     </div>
+
+    <!-- Audio Timeline (pinned below Subtitle Groups, unaffected by group scroll) -->
+    <AudioTimeline
+      :chunk="activeTimelineChunk"
+      :current-time="currentTime"
+      :is-playing="isPlaying"
+      :active-entry-id="activeEntryId"
+      @seek-video="onTimelineSeekVideo"
+      @update-entry-timing="onTimelineUpdateEntryTiming"
+    />
   </div>
 </template>
 
@@ -93,6 +103,7 @@ import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import { Search, Layers, Trash2, Loader2, RefreshCw } from 'lucide-vue-next'
 import type { ChunkMeta } from '../types'
 import SubtitleGroup from './SubtitleGroup.vue'
+import AudioTimeline from './AudioTimeline.vue'
 import { useVideoPlayer } from '../composables/useVideoPlayer'
 import { useProject } from '../composables/useProject'
 
@@ -101,8 +112,15 @@ const props = defineProps<{
   projectId: string
 }>()
 
-const { currentTime, isPlaying } = useVideoPlayer()
-const { isAudioProcessing, isClearingCache, isRefreshingSrts, clearCache, refreshSrts } = useProject()
+const { currentTime, isPlaying, seekTo } = useVideoPlayer()
+const {
+  isAudioProcessing,
+  isClearingCache,
+  isRefreshingSrts,
+  clearCache,
+  refreshSrts,
+  saveChunkEntries
+} = useProject()
 
 async function handleRefreshSrts() {
   if (!props.projectId || isRefreshingSrts.value) return
@@ -194,6 +212,62 @@ const activeEntryId = computed<number | null>(() => {
   const active = chunk.entries.find(e => relTimeMs >= e.start_ms && relTimeMs <= e.end_ms)
   return active ? active.id : null
 })
+
+// Active chunk for Audio Timeline: switches automatically to whichever SRT group playhead is in
+const activeTimelineChunk = computed<ChunkMeta | null>(() => {
+  if (!props.chunks || props.chunks.length === 0) return null
+  if (currentPlayingChunkIndex.value !== -1) {
+    return props.chunks.find(c => c.chunk_index === currentPlayingChunkIndex.value) || props.chunks[0]
+  }
+  const last = props.chunks[props.chunks.length - 1]
+  if (last && currentTime.value > last.end_time) {
+    return last
+  }
+  return props.chunks[0]
+})
+
+function msToSrtString(ms: number): string {
+  const safe = Math.max(0, Math.round(ms))
+  const hours = Math.floor(safe / 3600000)
+  const mins = Math.floor((safe % 3600000) / 60000)
+  const secs = Math.floor((safe % 60000) / 1000)
+  const millis = safe % 1000
+  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')},${String(millis).padStart(3, '0')}`
+}
+
+function onTimelineSeekVideo(timeSeconds: number) {
+  seekTo(timeSeconds)
+}
+
+async function onTimelineUpdateEntryTiming(payload: {
+  chunkIndex: number
+  entryId: number
+  startMs: number
+  endMs: number
+  resized?: boolean
+}) {
+  const chunk = props.chunks.find(c => c.chunk_index === payload.chunkIndex)
+  if (!chunk || !chunk.entries) return
+
+  const updatedEntries = chunk.entries.map(e => {
+    if (e.id !== payload.entryId) return e
+    return {
+      ...e,
+      start_ms: payload.startMs,
+      end_ms: payload.endMs,
+      start: msToSrtString(payload.startMs),
+      end: msToSrtString(payload.endMs),
+      ...(payload.resized ? { audio_duration_ms: Math.max(100, payload.endMs - payload.startMs) } : {})
+    }
+  })
+
+  chunk.entries = updatedEntries
+  try {
+    await saveChunkEntries(payload.chunkIndex, updatedEntries, true)
+  } catch (err) {
+    console.error('Failed to save timeline timing update:', err)
+  }
+}
 
 // Unique key for the selected entry across the whole project
 const activeEntryKey = computed(() => {

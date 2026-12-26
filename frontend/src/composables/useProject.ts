@@ -130,10 +130,10 @@ export function useProject() {
     }
   }
 
-  async function saveChunkEntries(chunkIndex: number, entries: SrtEntry[]) {
+  async function saveChunkEntries(chunkIndex: number, entries: SrtEntry[], preserveOverlap: boolean = false) {
     if (!currentProject.value) return
     try {
-      const res = await api.saveChunkEntries(currentProject.value.id, chunkIndex, entries)
+      const res = await api.saveChunkEntries(currentProject.value.id, chunkIndex, entries, preserveOverlap)
       const updatedEntries = res?.entries || entries
       const chunk = currentProject.value.chunks.find(c => c.chunk_index === chunkIndex)
       if (chunk) {
@@ -204,6 +204,23 @@ export function useProject() {
     }
   }
 
+  function applyEntryAudioMeta(
+    chunkIndex: number,
+    entryAudioMeta?: Record<string, { has_audio: boolean; audio_duration_ms: number | null }>
+  ) {
+    if (!currentProject.value || !entryAudioMeta) return
+    const chunk = currentProject.value.chunks.find(c => c.chunk_index === chunkIndex)
+    if (!chunk?.entries) return
+    chunk.entries.forEach((e, idx) => {
+      const eid = String(e.id ?? idx + 1)
+      const meta = entryAudioMeta[eid]
+      if (meta) {
+        e.has_audio = meta.has_audio
+        e.audio_duration_ms = meta.audio_duration_ms
+      }
+    })
+  }
+
   async function generateChunkAudio(
     chunkIndex: number,
     force: boolean = false,
@@ -215,7 +232,7 @@ export function useProject() {
     if (chunk) chunk.isGeneratingAudio = true
     errorMessage.value = null
     try {
-      const dubbedPath = await api.generateChunkAudio(
+      const res = await api.generateChunkAudio(
         currentProject.value.id,
         chunkIndex,
         force,
@@ -224,10 +241,11 @@ export function useProject() {
       )
       if (chunk) {
         chunk.has_dubbed_audio = true
-        chunk.dubbed_audio_path = dubbedPath
+        chunk.dubbed_audio_path = res.dubbed_audio_path
         chunk.dubbed_audio_version = Date.now()
       }
-      return dubbedPath
+      applyEntryAudioMeta(chunkIndex, res.entry_audio_meta)
+      return res.dubbed_audio_path
     } catch (err: any) {
       errorMessage.value = err.message || 'Failed to generate chunk dubbed audio'
       throw err
@@ -245,7 +263,7 @@ export function useProject() {
     if (!currentProject.value) return
     entry.loading = true
     try {
-      const audioPath = await api.regenerateEntryAudio(
+      const res = await api.regenerateEntryAudio(
         currentProject.value.id,
         chunkIndex,
         entry.id,
@@ -255,7 +273,8 @@ export function useProject() {
         defaultCharacter,
         entry.voice_effect
       )
-      return audioPath
+      applyEntryAudioMeta(chunkIndex, res.entry_audio_meta)
+      return res.audio_path
     } catch (err: any) {
       errorMessage.value = err.message || 'Failed to regenerate entry audio'
       throw err
@@ -274,6 +293,10 @@ export function useProject() {
         chunk.has_dubbed_audio = false
         chunk.dubbed_audio_path = ''
         chunk.dubbed_audio_version = Date.now()
+        chunk.entries?.forEach(e => {
+          e.has_audio = false
+          e.audio_duration_ms = null
+        })
       }
       return res
     } catch (err: any) {

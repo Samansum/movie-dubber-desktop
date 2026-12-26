@@ -40,6 +40,7 @@ class CreateProjectRequest(BaseModel):
 class UpdateEntriesRequest(BaseModel):
     chunk_index: int
     entries: List[Dict[str, Any]]
+    preserve_overlap: bool = False
 
 class ImportSrtRequest(BaseModel):
     chunk_index: int
@@ -133,7 +134,12 @@ def delete_project(project_id: str) -> Dict[str, Any]:
 @post("/api/projects/{project_id:str}/save-entries", status_code=200, sync_to_thread=True)
 def save_entries(project_id: str, data: UpdateEntriesRequest) -> Dict[str, Any]:
     try:
-        res = pm.save_chunk_entries(project_id, data.chunk_index, data.entries)
+        res = pm.save_chunk_entries(
+            project_id,
+            data.chunk_index,
+            data.entries,
+            preserve_overlap=data.preserve_overlap,
+        )
         return res
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -167,7 +173,8 @@ def generate_chunk_audio(project_id: str, data: GenerateChunkAudioRequest) -> Di
             tts_engine=data.tts_engine,
             default_character=data.default_character,
         )
-        return {"success": True, "dubbed_audio_path": path}
+        entry_audio_meta = pm.get_chunk_entry_audio_meta(project_id, data.chunk_index)
+        return {"success": True, "dubbed_audio_path": path, "entry_audio_meta": entry_audio_meta}
     except Exception as e:
         print(f"Error generating chunk audio: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -185,7 +192,12 @@ def regenerate_entry_audio(project_id: str, data: RegenerateEntryAudioRequest) -
             default_character=data.default_character,
             voice_effect=data.voice_effect,
         )
-        return {"success": True, "audio_path": path}
+        entry_audio_meta = pm.get_chunk_entry_audio_meta(project_id, data.chunk_index)
+        return {
+            "success": True,
+            "audio_path": path,
+            "entry_audio_meta": entry_audio_meta,
+        }
     except Exception as e:
         print(f"Error regenerating entry audio: {e}")
         raise HTTPException(status_code=500, detail=str(e))
